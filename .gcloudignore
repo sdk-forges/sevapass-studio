@@ -1,0 +1,5 @@
+.git/
+.env*
+verification/
+node_modules/.cache/
+*.log

@@ -1,0 +1,108 @@
+{
+  "spec": "india_passport_seva_gpsp2",
+  "cases": [
+    {
+      "id": "pass_01_studio_white",
+      "file": "pass/pass_01_studio_white.jpg",
+      "expect": "PASS",
+      "desc": "Clean studio portrait on near-white wall"
+    },
+    {
+      "id": "pass_02_textured_wall",
+      "file": "pass/pass_02_textured_wall.jpg",
+      "expect": "PASS",
+      "desc": "Portrait on beige textured wall requiring background whitening"
+    },
+    {
+      "id": "pass_03_exif_rotated_90cw",
+      "file": "pass/pass_03_exif_rotated_90cw.jpg",
+      "expect": "PASS",
+      "desc": "iPhone-style EXIF Orientation=6 rotated portrait"
+    },
+    {
+      "id": "pass_04_walgreens_1x1_square",
+      "file": "pass/pass_04_walgreens_1x1_square.jpg",
+      "expect": "PASS",
+      "desc": "1200x1200 1:1 square photo converted to 7:9 without stretching"
+    },
+    {
+      "id": "pass_05_png_input",
+      "file": "pass/pass_05_png_input.png",
+      "expect": "PASS",
+      "desc": "PNG upload converted to compliant baseline JPEG"
+    },
+    {
+      "id": "fail_01_glasses",
+      "file": "fail/fail_01_glasses.jpg",
+      "expect": "FAIL",
+      "expect_codes": [
+        "GLASSES_DETECTED"
+      ],
+      "desc": "Eyeglasses with reflections (banned under Sept 2025 ICAO)"
+    },
+    {
+      "id": "fail_02_open_mouth_smile",
+      "file": "fail/fail_02_open_mouth_smile.jpg",
+      "expect": "FAIL",
+      "expect_codes": [
+        "MOUTH_OPEN",
+        "NON_NEUTRAL_EXPRESSION"
+      ],
+      "desc": "Wide open-mouth smile showing teeth"
+    },
+    {
+      "id": "fail_03_tilted_head",
+      "file": "fail/fail_03_tilted_head.jpg",
+      "expect": "FAIL",
+      "expect_codes": [
+        "HEAD_TILT"
+      ],
+      "desc": "Head tilted 9 degrees (exceeds 2.5 deg limit)"
+    },
+    {
+      "id": "fail_04_blurred",
+      "file": "fail/fail_04_blurred.jpg",
+      "expect": "FAIL",
+      "expect_codes": [
+        "FACE_BLURRY"
+      ],
+      "desc": "Out-of-focus blurred portrait"
+    },
+    {
+      "id": "fail_05_low_res_upscale_trap",
+      "file": "fail/fail_05_low_res_upscale_trap.jpg",
+      "expect": "FAIL",
+      "expect_codes": [
+        "LOW_SOURCE_RESOLUTION"
+      ],
+      "desc": "Tiny 240x320 source that would require upscaling"
+    },
+    {
+      "id": "fail_06_uneven_lighting_shadow",
+      "file": "fail/fail_06_uneven_lighting_shadow.jpg",
+      "expect": "FAIL",
+      "expect_codes": [
+        "UNEVEN_LIGHTING"
+      ],
+      "desc": "Harsh directional shadow across half the face"
+    },
+    {
+      "id": "fail_07_underexposed_dark",
+      "file": "fail/fail_07_underexposed_dark.jpg",
+      "expect": "FAIL",
+      "expect_codes": [
+        "POOR_EXPOSURE"
+      ],
+      "desc": "Severely underexposed dark portrait"
+    },
+    {
+      "id": "fail_08_no_face",
+      "file": "fail/fail_08_no_face.jpg",
+      "expect": "FAIL",
+      "expect_codes": [
+        "NO_FACE_DETECTED"
+      ],
+      "desc": "Image containing no human face"
+    }
+  ]
+}
