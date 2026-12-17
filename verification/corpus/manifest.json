@@ -1,108 +1,172 @@
 {
-  "spec": "india_passport_seva_gpsp2",
+  "spec": "india_passport_seva_gpsp2_19rules",
   "cases": [
     {
       "id": "pass_01_studio_white",
       "file": "pass/pass_01_studio_white.jpg",
       "expect": "PASS",
-      "desc": "Clean studio portrait on near-white wall"
+      "desc": "Clean studio portrait"
     },
     {
       "id": "pass_02_textured_wall",
       "file": "pass/pass_02_textured_wall.jpg",
       "expect": "PASS",
-      "desc": "Portrait on beige textured wall requiring background whitening"
+      "desc": "Textured beige wall -> pure white background"
     },
     {
       "id": "pass_03_exif_rotated_90cw",
       "file": "pass/pass_03_exif_rotated_90cw.jpg",
       "expect": "PASS",
-      "desc": "iPhone-style EXIF Orientation=6 rotated portrait"
+      "desc": "iPhone EXIF Orientation=6 portrait"
     },
     {
-      "id": "pass_04_walgreens_1x1_square",
-      "file": "pass/pass_04_walgreens_1x1_square.jpg",
+      "id": "pass_04_walgreens_600x600_square",
+      "file": "pass/pass_04_walgreens_600x600_square.jpg",
       "expect": "PASS",
-      "desc": "1200x1200 1:1 square photo converted to 7:9 without stretching"
+      "desc": "600x600 1:1 square photo -> exact 7:9 630x810"
     },
     {
-      "id": "pass_05_png_input",
-      "file": "pass/pass_05_png_input.png",
+      "id": "pass_05_png_16x9_wide",
+      "file": "pass/pass_05_png_16x9_wide.png",
       "expect": "PASS",
-      "desc": "PNG upload converted to compliant baseline JPEG"
+      "desc": "16:9 wide landscape PNG -> exact 7:9 630x810 JPEG"
+    },
+    {
+      "id": "fix_01_tilted_face",
+      "file": "fixable/fix_01_tilted_face.jpg",
+      "expect": "FIXABLE",
+      "expect_codes": [
+        "TILTED_FACE"
+      ],
+      "desc": "7.5 deg head/camera tilt fixed by Auto-Level"
+    },
+    {
+      "id": "fix_02_bad_exposure_dark",
+      "file": "fixable/fix_02_bad_exposure_dark.jpg",
+      "expect": "FIXABLE",
+      "expect_codes": [
+        "BAD_EXPOSURE"
+      ],
+      "desc": "Dim underexposed photo fixed by Auto-Exposure"
+    },
+    {
+      "id": "fix_03_bad_lighting_shadow",
+      "file": "fixable/fix_03_bad_lighting_shadow.jpg",
+      "expect": "FIXABLE",
+      "expect_codes": [
+        "BAD_LIGHTING"
+      ],
+      "desc": "Directional side shadow fixed by Auto-Balance Lighting"
+    },
+    {
+      "id": "fix_04_low_dynamic_flat",
+      "file": "fixable/fix_04_low_dynamic_flat.jpg",
+      "expect": "FIXABLE",
+      "expect_codes": [
+        "LOW_DYNAMIC"
+      ],
+      "desc": "Hazy low-contrast photo fixed by Auto-Contrast"
+    },
+    {
+      "id": "fix_05_unnatural_color_cast",
+      "file": "fixable/fix_05_unnatural_color_cast.jpg",
+      "expect": "FIXABLE",
+      "expect_codes": [
+        "UNNATURAL_COLOR"
+      ],
+      "desc": "Warm orange tungsten cast fixed by Auto White-Balance"
+    },
+    {
+      "id": "fix_06_hot_spots_forehead",
+      "file": "fixable/fix_06_hot_spots_forehead.jpg",
+      "expect": "FIXABLE",
+      "expect_codes": [
+        "HOT_SPOTS"
+      ],
+      "desc": "Forehead/nose specular glare fixed by Highlight Recovery"
+    },
+    {
+      "id": "fix_07_red_eyes",
+      "file": "fixable/fix_07_red_eyes.jpg",
+      "expect": "FIXABLE",
+      "expect_codes": [
+        "RED_EYES"
+      ],
+      "desc": "Flash red pupils fixed by Red-Eye Neutralizer"
+    },
+    {
+      "id": "fix_08_multi_fix_combo",
+      "file": "fixable/fix_08_multi_fix_combo.jpg",
+      "expect": "FIXABLE",
+      "expect_codes": [
+        "TILTED_FACE",
+        "BAD_EXPOSURE",
+        "UNNATURAL_COLOR"
+      ],
+      "desc": "Combined tilt + dim exposure + warm cast + beige wall fixed in 1 click"
     },
     {
       "id": "fail_01_glasses",
       "file": "fail/fail_01_glasses.jpg",
       "expect": "FAIL",
       "expect_codes": [
-        "GLASSES_DETECTED"
+        "GLASSES_REFLECTION"
       ],
-      "desc": "Eyeglasses with reflections (banned under Sept 2025 ICAO)"
+      "desc": "Eyeglasses with reflections"
     },
     {
-      "id": "fail_02_open_mouth_smile",
-      "file": "fail/fail_02_open_mouth_smile.jpg",
+      "id": "fail_02_mouth_open_smile",
+      "file": "fail/fail_02_mouth_open_smile.jpg",
       "expect": "FAIL",
       "expect_codes": [
-        "MOUTH_OPEN",
-        "NON_NEUTRAL_EXPRESSION"
+        "MOUTH_OPEN"
       ],
-      "desc": "Wide open-mouth smile showing teeth"
+      "desc": "Open mouth wide smile"
     },
     {
-      "id": "fail_03_tilted_head",
-      "file": "fail/fail_03_tilted_head.jpg",
+      "id": "fail_03_blurred",
+      "file": "fail/fail_03_blurred.jpg",
       "expect": "FAIL",
       "expect_codes": [
-        "HEAD_TILT"
-      ],
-      "desc": "Head tilted 9 degrees (exceeds 2.5 deg limit)"
-    },
-    {
-      "id": "fail_04_blurred",
-      "file": "fail/fail_04_blurred.jpg",
-      "expect": "FAIL",
-      "expect_codes": [
-        "FACE_BLURRY"
+        "BLURRED"
       ],
       "desc": "Out-of-focus blurred portrait"
     },
     {
-      "id": "fail_05_low_res_upscale_trap",
-      "file": "fail/fail_05_low_res_upscale_trap.jpg",
+      "id": "fail_04_low_res_upscale_trap",
+      "file": "fail/fail_04_low_res_upscale_trap.jpg",
       "expect": "FAIL",
       "expect_codes": [
-        "LOW_SOURCE_RESOLUTION"
+        "MIN_RESOLUTION"
       ],
-      "desc": "Tiny 240x320 source that would require upscaling"
+      "desc": "Tiny 240x320 low-res upscale trap"
     },
     {
-      "id": "fail_06_uneven_lighting_shadow",
-      "file": "fail/fail_06_uneven_lighting_shadow.jpg",
-      "expect": "FAIL",
-      "expect_codes": [
-        "UNEVEN_LIGHTING"
-      ],
-      "desc": "Harsh directional shadow across half the face"
-    },
-    {
-      "id": "fail_07_underexposed_dark",
-      "file": "fail/fail_07_underexposed_dark.jpg",
-      "expect": "FAIL",
-      "expect_codes": [
-        "POOR_EXPOSURE"
-      ],
-      "desc": "Severely underexposed dark portrait"
-    },
-    {
-      "id": "fail_08_no_face",
-      "file": "fail/fail_08_no_face.jpg",
+      "id": "fail_05_no_face",
+      "file": "fail/fail_05_no_face.jpg",
       "expect": "FAIL",
       "expect_codes": [
         "NO_FACE_DETECTED"
       ],
-      "desc": "Image containing no human face"
+      "desc": "No face present"
+    },
+    {
+      "id": "fail_06_eye_closed",
+      "file": "fail/fail_06_eye_closed.jpg",
+      "expect": "FAIL",
+      "expect_codes": [
+        "EYE_CLOSED"
+      ],
+      "desc": "Both eyes closed"
+    },
+    {
+      "id": "fail_07_non_frontal_turned",
+      "file": "fail/fail_07_non_frontal_turned.jpg",
+      "expect": "FAIL",
+      "expect_codes": [
+        "NON_FRONTAL"
+      ],
+      "desc": "Head turned 25 degrees sideways"
     }
   ]
 }

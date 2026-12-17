@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SevaPass Studio — Indian Passport Photo 630×810 &amp; Signature Verifier</title>
+  <title>SevaPass Studio — 19-Rule Indian Passport Photo 630×810 &amp; Auto-Fix Verifier</title>
   <meta
     name="description"
-    content="Deterministic, 100% private in-browser Indian Passport Seva (GPSP 2.0) 630×810 photo studio, ICAO compliance verifier, 4×6 print sheet maker, and signature formatter."
+    content="Deterministic, 100% private in-browser Indian Passport Seva (GPSP 2.0) 19-rule ICAO photo verifier, Auto-Fix studio, 4×6 print sheet maker, and signature formatter."
   />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -30,7 +30,7 @@
         </div>
         <div class="brand-text">
           <h1>SevaPass Studio</h1>
-          <span>Indian Passport Seva (GPSP 2.0) · 630×810 ICAO Verifier</span>
+          <span>Indian Passport Seva (GPSP 2.0) · All 19 Official Rules + Auto-Fix</span>
         </div>
       </div>
 
@@ -57,8 +57,8 @@
          ================================================================== -->
     <main id="panel-photo" class="tab-panel active">
       <div class="studio-grid">
-        <!-- Left Stage: Interactive Canvas & Controls -->
-        <section class="panel-card" aria-label="Photo preview stage">
+        <!-- Left Stage: Interactive Canvas & Tabbed Studio Adjustments -->
+        <section class="panel-card" aria-label="Photo preview and adjustments">
           <div class="stage-header">
             <div class="view-pills" role="group" aria-label="Preview mode">
               <button class="view-pill active" id="view-digital" data-view="digital" disabled>Digital 630×810</button>
@@ -97,17 +97,17 @@
               </div>
               <h2>Drop your portrait here</h2>
               <p>
-                Photos never leave your computer. Every dimension, head ratio, lighting balance, and raw JPEG byte is verified locally before download.
+                Photos never leave your browser. Checks all <strong>19 official Passport Seva rules</strong>, auto-fixes 14 photographic issues, and verifies raw JPEG bytes before download.
               </p>
               <div class="drop-cta-row">
                 <button class="btn-primary-sm" type="button" id="btn-choose-file">Choose Photo</button>
                 <button class="btn-saffron-sm" type="button" id="btn-try-sample">Try Sample Portrait</button>
               </div>
               <div class="spec-strip">
-                <span>630×810 px exact</span>
-                <span>7:9 portrait</span>
-                <span>100–198 KB JPEG</span>
-                <span>457 DPI · 35×45 mm</span>
+                <span>630×810 exact</span>
+                <span>19 GPSP 2.0 rules</span>
+                <span>1-Click Auto-Fix</span>
+                <span>100–198 KB · 457 DPI</span>
               </div>
             </div>
 
@@ -118,7 +118,6 @@
 
                 <!-- Biometric Guide Lines SVG -->
                 <svg class="guides-overlay" id="guides-overlay" viewBox="0 0 630 810" preserveAspectRatio="none" aria-hidden="true">
-                  <!-- Safe 80-85% Crown-to-Chin Band -->
                   <rect id="guide-zone-rect" x="0" y="36" width="630" height="656" fill="rgba(5, 150, 105, 0.08)" />
                   <line x1="315" y1="0" x2="315" y2="810" stroke="#0284c7" stroke-width="2" stroke-dasharray="7 6" />
                   <line id="guide-crown" x1="0" y1="40" x2="630" y2="40" stroke="#059669" stroke-width="2.5" />
@@ -160,67 +159,150 @@
             <!-- Active Processing Scrim -->
             <div class="processing-scrim" id="processing-scrim" aria-live="polite">
               <div class="spinner-ring" aria-hidden="true"></div>
-              <span id="processing-label">Analyzing landmarks, lighting &amp; JPEG bytes...</span>
+              <span id="processing-label">Auditing all 19 Passport Seva rules &amp; JPEG bytes...</span>
             </div>
           </div>
 
-          <!-- Fine-Tune Studio Controls -->
+          <!-- Tabbed Studio Adjustments Drawer -->
           <div class="studio-controls">
-            <div class="control-group full">
-              <div class="toggle-row">
-                <div class="toggle-info">
-                  Studio Pure White Background (#FFFFFF)
-                  <small>Replaces wall shadows cleanly while leaving 100% of facial pixels untouched</small>
+            <div class="adj-header-bar">
+              <div class="adj-tabs" role="tablist" aria-label="Adjustment controls">
+                <button class="adj-tab active" type="button" data-adj-tab="framing" id="adj-tab-framing">Framing &amp; Background</button>
+                <button class="adj-tab" type="button" data-adj-tab="lighting" id="adj-tab-lighting">Light, Color &amp; Fixes</button>
+              </div>
+              <button class="btn-ghost" type="button" id="btn-reset-all" style="padding:5px 10px;font-size:0.73rem;" disabled>Reset All</button>
+            </div>
+
+            <!-- Pane 1: Framing, Rotation, Background & Filename -->
+            <div class="adj-pane active" id="adj-pane-framing">
+              <div class="control-group full">
+                <div class="toggle-row">
+                  <div class="toggle-info">
+                    Studio Pure White Background (#FFFFFF)
+                    <small>Fixes Non Uniform Background while keeping 100% of facial pixels unaltered</small>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="toggle-clean-bg" checked />
+                    <span class="switch-track"></span>
+                  </label>
                 </div>
-                <label class="switch">
-                  <input type="checkbox" id="toggle-clean-bg" checked />
-                  <span class="switch-track"></span>
+              </div>
+
+              <div class="control-group">
+                <label class="control-label" for="slider-rotate">
+                  Level / Rotate <code id="rotate-val">0.0°</code>
                 </label>
+                <input type="range" id="slider-rotate" class="studio-slider" min="-14" max="14" step="0.5" value="0" disabled />
+              </div>
+
+              <div class="control-group">
+                <label class="control-label" for="slider-zoom">
+                  Head Scale (Zoom) <code id="zoom-val">100%</code>
+                </label>
+                <input type="range" id="slider-zoom" class="studio-slider" min="85" max="115" step="1" value="100" disabled />
+              </div>
+
+              <div class="control-group">
+                <label class="control-label" for="slider-nudge-x">
+                  Horizontal Pan <code id="nudge-x-val">0%</code>
+                </label>
+                <input type="range" id="slider-nudge-x" class="studio-slider" min="-8" max="8" step="0.5" value="0" disabled />
+              </div>
+
+              <div class="control-group">
+                <label class="control-label" for="slider-nudge-y">
+                  Vertical Headroom <code id="nudge-y-val">0%</code>
+                </label>
+                <input type="range" id="slider-nudge-y" class="studio-slider" min="-6" max="6" step="0.5" value="0" disabled />
+              </div>
+
+              <div class="control-group full">
+                <label class="control-label" for="filename-input">
+                  Passport Seva Clean Filename (ASCII only)
+                </label>
+                <div class="filename-row">
+                  <input
+                    type="text"
+                    id="filename-input"
+                    class="filename-input"
+                    value="passport_photo"
+                    placeholder="firstname_lastname"
+                    aria-label="Download filename"
+                  />
+                  <span class="filename-preview" id="filename-preview">passport_photo.jpg</span>
+                </div>
               </div>
             </div>
 
-            <div class="control-group">
-              <label class="control-label" for="slider-zoom">
-                Head Scale Fine-Tune <code id="zoom-val">100%</code>
-              </label>
-              <input type="range" id="slider-zoom" class="studio-slider" min="95" max="105" step="1" value="100" disabled />
-            </div>
+            <!-- Pane 2: Light, Exposure, Shadow Fill, Contrast, Color, Hot Spots, Red Eyes -->
+            <div class="adj-pane" id="adj-pane-lighting">
+              <div class="control-group">
+                <label class="control-label" for="slider-exposure">
+                  Exposure (Gamma) <code id="exposure-val">0</code>
+                </label>
+                <input type="range" id="slider-exposure" class="studio-slider" min="-40" max="60" step="2" value="0" disabled />
+              </div>
 
-            <div class="control-group">
-              <label class="control-label" for="slider-nudge">
-                Vertical Headroom <code id="nudge-val">0%</code>
-              </label>
-              <input type="range" id="slider-nudge" class="studio-slider" min="-3" max="3" step="0.5" value="0" disabled />
-            </div>
+              <div class="control-group">
+                <label class="control-label" for="slider-shadow-fill">
+                  Side Shadow Fill <code id="shadow-fill-val">0</code>
+                </label>
+                <input type="range" id="slider-shadow-fill" class="studio-slider" min="-60" max="60" step="2" value="0" disabled />
+              </div>
 
-            <div class="control-group full">
-              <label class="control-label" for="filename-input">
-                Passport Seva Clean Filename (ASCII only)
-                <button class="btn-ghost" type="button" id="btn-reset-framing" style="padding:3px 9px;font-size:0.71rem;" disabled>Auto-Center ICAO</button>
-              </label>
-              <div class="filename-row">
-                <input
-                  type="text"
-                  id="filename-input"
-                  class="filename-input"
-                  value="passport_photo"
-                  placeholder="firstname_lastname"
-                  aria-label="Download filename"
-                />
-                <span class="filename-preview" id="filename-preview">passport_photo.jpg</span>
+              <div class="control-group">
+                <label class="control-label" for="slider-contrast">
+                  Dynamic Contrast <code id="contrast-val">0</code>
+                </label>
+                <input type="range" id="slider-contrast" class="studio-slider" min="-30" max="60" step="2" value="0" disabled />
+              </div>
+
+              <div class="control-group">
+                <label class="control-label" for="slider-warmth">
+                  Color Warmth <code id="warmth-val">0</code>
+                </label>
+                <input type="range" id="slider-warmth" class="studio-slider" min="-50" max="50" step="2" value="0" disabled />
+              </div>
+
+              <div class="control-group">
+                <label class="control-label" for="slider-highlights">
+                  Hot Spot Recovery <code id="highlights-val">0%</code>
+                </label>
+                <input type="range" id="slider-highlights" class="studio-slider" min="0" max="100" step="5" value="0" disabled />
+              </div>
+
+              <div class="control-group">
+                <label class="control-label" for="slider-edge">
+                  Hair Edge Tightness <code id="edge-val">50%</code>
+                </label>
+                <input type="range" id="slider-edge" class="studio-slider" min="0" max="100" step="5" value="50" disabled />
+              </div>
+
+              <div class="control-group full">
+                <div class="toggle-row">
+                  <div class="toggle-info">
+                    Red-Eye Pupil Neutralizer
+                    <small>Clears flash red-eye inside detected iris circles</small>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="toggle-redeye" disabled />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
               </div>
             </div>
           </div>
         </section>
 
-        <!-- Right Stage: Deterministic Compliance & Raw-Byte Forensic Audit -->
-        <section class="panel-card audit-panel" aria-label="Compliance audit report">
+        <!-- Right Stage: 19-Rule Compliance & Raw-Byte Forensic Audit -->
+        <section class="panel-card audit-panel" aria-label="19-rule Passport Seva audit report">
           <div
             class="verdict-banner"
             id="audit-status"
             data-testid="audit-status"
             data-status="IDLE"
             data-failed-codes=""
+            data-fixable-only="false"
           >
             <div class="verdict-top">
               <div class="verdict-title-wrap">
@@ -228,25 +310,39 @@
                 <div>
                   <h2 class="verdict-title" id="verdict-title">Upload a photo to verify</h2>
                   <p class="verdict-sub" id="verdict-sub">
-                    Every upload runs 14 biometric checks + 7 raw JPEG byte checks before unlocking download.
+                    Audits all 19 official Passport Seva rules + 7 raw JPEG byte gates before unlocking download.
                   </p>
                 </div>
               </div>
-              <span class="verdict-score-badge" id="verdict-score">0 / 21</span>
+              <span class="verdict-score-badge" id="verdict-score">0 / 19</span>
             </div>
+
             <div class="telemetry-pills" id="telemetry-pills"></div>
+
+            <!-- 1-Click Auto-Fix Action Bar (appears whenever any fixable rule fails!) -->
+            <div class="autofix-bar" id="autofix-bar">
+              <span id="autofix-label">Fixable adjustments detected</span>
+              <button
+                class="btn-autofix-all"
+                type="button"
+                id="btn-autofix-all"
+                data-testid="btn-autofix-all"
+              >
+                ✨ Auto-Fix All
+              </button>
+            </div>
           </div>
 
-          <!-- Fail-Closed Retake Action Cards -->
+          <!-- Actionable Fix / Retake Cards -->
           <div class="retake-box" id="retake-box">
-            <h3 class="retake-heading">Download Locked — Fix Before Using Your 12 Portal Attempts</h3>
+            <h3 class="retake-heading" id="retake-heading">Issues Found — Download Locked</h3>
             <div class="retake-list" id="retake-list"></div>
           </div>
 
-          <!-- Detailed Measured Checklist -->
+          <!-- Detailed 19 Official Passport Seva Rules + Raw-Byte Audit -->
           <div class="checklist-body">
             <div class="check-section-title">
-              <span>Biometric &amp; Visual ICAO Audit</span>
+              <span>19 Official Passport Seva (GPSP 2.0) Rules</span>
               <span id="bio-count">—</span>
             </div>
             <div class="check-list" id="biometric-checklist"></div>
@@ -369,7 +465,7 @@
               <span class="step-num">1</span>
               <div>
                 <strong>Shoot from ~1.5 meters (5 feet) with rear camera</strong>
-                <span>Avoid selfie cameras and close-ups—wide-angle lens distortion triggers <code>distortionCheck failed</code>.</span>
+                <span>Avoid selfie cameras and close-ups—wide-angle lens distortion triggers <code>Face Width Ratio</code> / <code>distortionCheck failed</code>.</span>
               </div>
             </div>
             <div class="step-row">
@@ -382,8 +478,8 @@
             <div class="step-row">
               <span class="step-num">3</span>
               <div>
-                <strong>Verify 21/21 Green here before opening the portal</strong>
-                <span>Exact <code>630×810</code> baseline JPEG, <code>457 DPI</code>, <code>100–198 KB</code>, pure white background, clean ASCII filename.</span>
+                <strong>Verify 19/19 Official Rules Green here before opening the portal</strong>
+                <span>Use 1-click Auto-Fix for tilt, dim exposure, side shadows, warm color cast, low dynamic range, hot spots, or red eyes.</span>
               </div>
             </div>
             <div class="step-row">
@@ -405,31 +501,27 @@
 
         <div class="panel-card guide-card">
           <h2>Passport Seva Error Message Decoder</h2>
-          <p class="lead">What the cryptic GPSP 2.0 upload rejections actually mean—and how SevaPass Studio prevents them.</p>
+          <p class="lead">What the official GPSP 2.0 upload rejections actually mean—and how SevaPass Studio fixes or prevents them.</p>
           <div class="decoder-list">
+            <div class="decoder-item">
+              <span class="decoder-code">Image Ratio / Horizontal Position / Vertical Position / Face Length Ratio</span>
+              <p>SevaPass auto-crops any 1:1, 4:3, or 16:9 image to exact 7:9 (<code>630×810</code>) with head height ~81% and centered eye line—plus manual Zoom and X/Y Pan sliders.</p>
+            </div>
+            <div class="decoder-item">
+              <span class="decoder-code">Tilted Face / Bad Exposure / Bad Lighting / Low Dynamic / Unnatural Color</span>
+              <p>All 5 can be fixed deterministically right in the browser via <strong>Auto-Fix All</strong> or the Light, Color &amp; Framing sliders, then re-verified live.</p>
+            </div>
+            <div class="decoder-item">
+              <span class="decoder-code">Hot Spots / Red Eyes / Non Uniform Background</span>
+              <p>Pure white <code>#FFFFFF</code> matting clears wall shadows and background glare; Highlight Recovery tames forehead hot spots; Red-Eye Neutralizer clears flash pupils.</p>
+            </div>
             <div class="decoder-item">
               <span class="decoder-code">isMobileDeviceDetected failed</span>
               <p>Portal rejected your browser/device—not your photo. Switch to Desktop Google Chrome, disable VPN, and clear portal cookies.</p>
             </div>
             <div class="decoder-item">
-              <span class="decoder-code">Nothing found to be uploaded / Document could not be uploaded</span>
-              <p>Usually a PNG/HEIC file or spaces/brackets in the filename (e.g. <code>IMG (1).jpg</code>). SevaPass enforces baseline <code>.jpg</code> and clean <code>firstname_lastname.jpg</code> naming.</p>
-            </div>
-            <div class="decoder-item">
-              <span class="decoder-code">Image quality is poor, application may be rejected</span>
-              <p>Triggered when a photo is blurred, upscaled from a tiny source, or over-compressed below ~50 KB. SevaPass blocks upscaling and locks JPEG size into 108–192 KB.</p>
-            </div>
-            <div class="decoder-item">
-              <span class="decoder-code">Face is tilted / postureCheck failed</span>
-              <p>Head tilt exceeds ~3° or face is turned. SevaPass measures exact eye-line roll and 3D yaw/pitch angles before letting you download.</p>
-            </div>
-            <div class="decoder-item">
-              <span class="decoder-code">The photo has uneven lighting / exposureCheck failed</span>
-              <p>One cheek is in shadow or skin is over/underexposed. SevaPass audits symmetric left-vs-right cheek brightness and luminance clipping.</p>
-            </div>
-            <div class="decoder-item">
-              <span class="decoder-code">OPR3UnknownServerError</span>
-              <p>Temporary Passport Seva server outage—your photo is fine. Log out, reopen Desktop Chrome in Incognito, or retry off-peak IST hours.</p>
+              <span class="decoder-code">Mouth Open / Eye Closed / Non Frontal / Glasses Reflection / Blurred</span>
+              <p>These 5 require a fresh retake—SevaPass never uses generative AI to fake facial features, keeping your photo compliant with ICAO alteration rules.</p>
             </div>
           </div>
         </div>

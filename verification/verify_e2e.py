@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
 """
-5-Gate Real-Time Deterministic Verification Harness for India Passport Seva Web App.
+5-Gate Real-Time Deterministic Verification Harness (20-Case v2)
+Verifies ALL 19 official Passport Seva rules + EVERY Auto-Fix end-to-end in real Chrome!
 
-Gates enforced:
-  Gate 1 (Fresh Evidence): Full corpus run in real Chromium; exits non-zero on ANY failure.
-  Gate 2 (Real Browser E2E): Uploads all 13 real photos through the live UI, checks 0 console/page/network errors,
-                             verifies FAIL cases are hard-blocked (download disabled + expected failure code),
-                             and captures actual downloaded JPEG artifacts for PASS cases.
-  Gate 3 (Independent Binary Forensic): Re-parses every downloaded JPEG from raw bytes (SOF0 baseline,
-                                        630x810 exact, 457 DPI, 100-198 KB, EXIF stripped, clean filename).
-  Gate 4 (Independent Biometric Oracle + Visual Contact Sheet): Runs separate MediaPipe + OpenCV audit
-                                        on final compressed pixels + determinism SHA-256 check + contact sheets.
-  Gate 5 (Summary & External Cross-Check Ready): Exports verified artifacts ready for external checker audit.
+Test groups enforced:
+  - PASS (5 cases): Immediate PASS -> download -> independent 19-rule Python oracle PASS + 4x6 print + SHA-256 determinism.
+  - FIXABLE (8 cases): Initial upload MUST FAIL with expected rule codes & Download DISABLED ->
+                       clicks [data-testid="btn-autofix-all"] in real Chrome ->
+                       MUST transition to PASS with Download ENABLED ->
+                       actual downloaded fixed .jpg MUST PASS all 19 rules + binary SOF0 630x810 457 DPI 100-198 KB in independent Python oracle!
+  - HARD_FAIL (7 cases): MUST stay FAIL with Download DISABLED & expected unfixable code (0 false greens!).
 """
 
 from __future__ import annotations
@@ -68,8 +66,20 @@ def build_master_sheet(sheet_paths: List[Path], out_path: Path) -> None:
             im = np.hstack([im, pad])
         padded.append(im)
         padded.append(np.full((8, max_w, 3), 60, dtype=np.uint8))
-    master = np.vstack(padded[:-1])
-    cv2.imwrite(str(out_path), master)
+    cv2.imwrite(str(out_path), np.vstack(padded[:-1]))
+
+
+def wait_for_verdict(page) -> tuple[str, List[str]]:
+    page.wait_for_function(
+        """() => {
+            const el = document.querySelector('[data-testid="audit-status"]');
+            return el && (el.dataset.status === 'PASS' || el.dataset.status === 'FAIL');
+        }""",
+        timeout=35000,
+    )
+    ui_status = page.get_attribute('[data-testid="audit-status"]', "data-status")
+    ui_codes_raw = page.get_attribute('[data-testid="audit-status"]', "data-failed-codes") or ""
+    return ui_status, [c for c in ui_codes_raw.split(",") if c]
 
 
 def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path]) -> int:
@@ -98,7 +108,8 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path]) -> int:
 
         oracle = VisionOracle()
         results: List[Dict[str, Any]] = []
-        sheet_paths: List[Path] = []
+        pass_sheets: List[Path] = []
+        fix_sheets: List[Path] = []
         console_errors: List[str] = []
         page_errors: List[str] = []
         failed_requests: List[str] = []
@@ -107,17 +118,9 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path]) -> int:
             browser = p.chromium.launch(
                 executable_path="/usr/bin/google-chrome",
                 headless=True,
-                args=[
-                    "--use-gl=angle",
-                    "--use-angle=swiftshader",
-                    "--enable-unsafe-swiftshader",
-                    "--no-sandbox",
-                ],
+                args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--no-sandbox"],
             )
-            context = browser.new_context(
-                viewport={"width": 1440, "height": 900},
-                accept_downloads=True,
-            )
+            context = browser.new_context(viewport={"width": 1440, "height": 900}, accept_downloads=True)
             page = context.new_page()
 
             page.on(
@@ -135,7 +138,6 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path]) -> int:
             )
 
             page.goto(url, wait_until="networkidle", timeout=30000)
-            # Wait for on-device models to finish initializing
             page.wait_for_selector('[data-testid="models-ready"]', timeout=45000)
 
             first_pass_hash: Optional[str] = None
@@ -147,40 +149,28 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path]) -> int:
                 expect = case["expect"]
                 t0 = time.time()
 
-                # Reset state if button exists, then upload file
+                # Upload file and wait for initial verdict
                 page.set_input_files('[data-testid="photo-input"]', str(cfile))
-                # Wait for processing to finish (data-status becomes PASS or FAIL)
-                page.wait_for_function(
-                    """() => {
-                        const el = document.querySelector('[data-testid="audit-status"]');
-                        return el && (el.dataset.status === 'PASS' || el.dataset.status === 'FAIL');
-                    }""",
-                    timeout=30000,
-                )
-                elapsed = round(time.time() - t0, 2)
-
-                ui_status = page.get_attribute('[data-testid="audit-status"]', "data-status")
-                ui_codes_raw = page.get_attribute('[data-testid="audit-status"]', "data-failed-codes") or ""
-                ui_codes = [c for c in ui_codes_raw.split(",") if c]
+                # Ensure we observe completion for this upload
+                ui_status, ui_codes = wait_for_verdict(page)
                 dl_btn = page.locator('[data-testid="download-digital"]')
                 dl_disabled = dl_btn.is_disabled()
 
                 case_res: Dict[str, Any] = {
                     "id": cid,
                     "expect": expect,
-                    "ui_status": ui_status,
-                    "ui_failed_codes": ui_codes,
-                    "download_disabled": dl_disabled,
-                    "elapsed_s": elapsed,
+                    "initial_status": ui_status,
+                    "initial_failed_codes": ui_codes,
+                    "initial_download_disabled": dl_disabled,
                     "gate_passed": False,
                     "errors": [],
                 }
 
                 if expect == "PASS":
                     if ui_status != "PASS":
-                        case_res["errors"].append(f"Expected UI PASS, got {ui_status} ({ui_codes})")
+                        case_res["errors"].append(f"Expected PASS, got {ui_status} ({ui_codes})")
                     if dl_disabled:
-                        case_res["errors"].append("Download button unexpectedly disabled on PASS case")
+                        case_res["errors"].append("Download button disabled on PASS case")
                     if not case_res["errors"]:
                         with page.expect_download(timeout=15000) as dl_info:
                             dl_btn.click()
@@ -188,27 +178,21 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path]) -> int:
                         suggested = dl.suggested_filename
                         saved_path = dl_dir / f"{cid}__{suggested}"
                         dl.save_as(str(saved_path))
-                        # Also check suggested filename cleanliness separately while auditing pixels
                         clean_copy = dl_dir / suggested
                         clean_copy.write_bytes(saved_path.read_bytes())
 
                         sheet_path = sheets_dir / f"{cid}.png"
                         audit = oracle.audit_image(clean_copy, mode="export", save_contact_sheet=sheet_path)
-                        sheet_paths.append(sheet_path)
-                        case_res["downloaded_filename"] = suggested
+                        pass_sheets.append(sheet_path)
                         case_res["sha256"] = sha256_file(clean_copy)
                         case_res["oracle_passed"] = audit["passed"]
                         case_res["oracle_failed_codes"] = audit["failed_codes"]
-                        case_res["oracle_metrics"] = audit["metrics"]
-
                         if not audit["passed"]:
-                            case_res["errors"].append(f"Independent oracle rejected export: {audit['failed_codes']}")
+                            case_res["errors"].append(f"Oracle rejected PASS export: {audit['failed_codes']}")
 
-                        # Save first pass case for determinism & 4x6 print sheet test
                         if first_pass_hash is None:
                             first_pass_hash = case_res["sha256"]
                             first_pass_case_file = cfile
-                            # Test 4x6 print sheet download if present
                             print_btn = page.locator('[data-testid="download-print4x6"]')
                             if print_btn.count() > 0 and not print_btn.is_disabled():
                                 with page.expect_download(timeout=15000) as pdl_info:
@@ -216,53 +200,98 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path]) -> int:
                                 pdl = pdl_info.value
                                 ppath = dl_dir / pdl.suggested_filename
                                 pdl.save_as(str(ppath))
-                                pchecks, pbinfo = audit_binary_jpeg(ppath, profile="print4x6")
+                                pchecks, _ = audit_binary_jpeg(ppath, profile="print4x6")
                                 pfailed = [c.code for c in pchecks if not c.passed]
                                 case_res["print4x6_passed"] = len(pfailed) == 0
-                                case_res["print4x6_failed_codes"] = pfailed
                                 if pfailed:
-                                    case_res["errors"].append(f"4x6 print sheet failed audit: {pfailed}")
+                                    case_res["errors"].append(f"4x6 print sheet failed: {pfailed}")
 
-                else:  # expect == "FAIL"
+                elif expect == "FIXABLE":
+                    # Phase 1: Must initially FAIL with expected fixable codes & Download DISABLED
                     if ui_status != "FAIL":
-                        case_res["errors"].append(f"FALSE GREEN! Expected FAIL, got {ui_status}")
+                        case_res["errors"].append(f"Expected initial FAIL before Auto-Fix, got {ui_status}")
                     if not dl_disabled:
-                        case_res["errors"].append("SECURITY/COMPLIANCE VIOLATION: Download button enabled on FAIL case!")
-                    expected_codes = set(case.get("expect_codes", []))
-                    if expected_codes and not (expected_codes & set(ui_codes)):
-                        case_res["errors"].append(
-                            f"Expected at least one of {sorted(expected_codes)}, UI reported {ui_codes}"
-                        )
+                        case_res["errors"].append("Download button was NOT locked before Auto-Fix!")
+                    exp_codes = set(case.get("expect_codes", []))
+                    if exp_codes and not exp_codes.issubset(set(ui_codes)):
+                        case_res["errors"].append(f"Initial fail missing expected codes {sorted(exp_codes)}; got {ui_codes}")
 
+                    # Phase 2: Click Auto-Fix All in real Chrome and verify convergence -> PASS -> Oracle PASS!
+                    fix_btn = page.locator('[data-testid="btn-autofix-all"]')
+                    if not fix_btn.is_visible() or fix_btn.is_disabled():
+                        case_res["errors"].append("Auto-Fix All button missing or disabled on FIXABLE case!")
+                    else:
+                        fix_btn.click()
+                        # Wait briefly for PROCESSING transition or updated PASS verdict
+                        page.wait_for_function(
+                            """() => {
+                                const el = document.querySelector('[data-testid="audit-status"]');
+                                return el && el.dataset.status === 'PASS';
+                            }""",
+                            timeout=35000,
+                        )
+                        post_status, post_codes = wait_for_verdict(page)
+                        post_disabled = dl_btn.is_disabled()
+                        case_res["post_fix_status"] = post_status
+                        case_res["post_fix_failed_codes"] = post_codes
+                        if post_status != "PASS" or post_disabled:
+                            case_res["errors"].append(f"Auto-Fix failed to converge to PASS: status={post_status}, codes={post_codes}, disabled={post_disabled}")
+                        else:
+                            with page.expect_download(timeout=15000) as dl_info:
+                                dl_btn.click()
+                            dl = dl_info.value
+                            suggested = dl.suggested_filename
+                            saved_path = dl_dir / f"{cid}_fixed__{suggested}"
+                            dl.save_as(str(saved_path))
+                            clean_copy = dl_dir / suggested
+                            clean_copy.write_bytes(saved_path.read_bytes())
+
+                            sheet_path = sheets_dir / f"{cid}_fixed.png"
+                            audit = oracle.audit_image(clean_copy, mode="export", save_contact_sheet=sheet_path)
+                            fix_sheets.append(sheet_path)
+                            case_res["oracle_passed"] = audit["passed"]
+                            case_res["oracle_failed_codes"] = audit["failed_codes"]
+                            if not audit["passed"]:
+                                case_res["errors"].append(f"Independent oracle rejected AUTO-FIXED export: {audit['failed_codes']}")
+
+                else:  # expect == "FAIL" (HARD_FAIL)
+                    if ui_status != "FAIL":
+                        case_res["errors"].append(f"FALSE GREEN! Expected HARD FAIL, got {ui_status}")
+                    if not dl_disabled:
+                        case_res["errors"].append("COMPLIANCE VIOLATION: Download enabled on HARD_FAIL case!")
+                    exp_codes = set(case.get("expect_codes", []))
+                    if exp_codes and not (exp_codes & set(ui_codes)):
+                        case_res["errors"].append(f"Expected {sorted(exp_codes)}, UI reported {ui_codes}")
+
+                case_res["elapsed_s"] = round(time.time() - t0, 2)
                 case_res["gate_passed"] = len(case_res["errors"]) == 0
                 results.append(case_res)
                 tag = "PASS" if case_res["gate_passed"] else "FAIL"
-                print(f"[{tag}] {cid:32s} expect={expect:4s} ui={ui_status:4s} ({elapsed:.2f}s) {case_res['errors'] or 'OK'}")
+                extra = f"pre={ui_codes} -> post={case_res.get('post_fix_status', '-')}" if expect == "FIXABLE" else f"ui={ui_status}"
+                print(f"[{tag}] {cid:32s} expect={expect:7s} {extra:34s} ({case_res['elapsed_s']:.2f}s) {case_res['errors'] or 'OK'}")
 
-            # Determinism check: re-run first pass photo and compare SHA-256 byte-for-byte
+            # Determinism SHA-256 repeat check
             determinism_ok = False
             if first_pass_hash and first_pass_case_file:
                 page.set_input_files('[data-testid="photo-input"]', str(first_pass_case_file))
                 page.wait_for_function(
-                    """() => {
-                        const el = document.querySelector('[data-testid="audit-status"]');
-                        return el && el.dataset.status === 'PASS';
-                    }""",
+                    """() => document.querySelector('[data-testid="audit-status"]')?.dataset.status === 'PASS'""",
                     timeout=30000,
                 )
                 with page.expect_download(timeout=15000) as dl2_info:
                     page.locator('[data-testid="download-digital"]').click()
-                dl2 = dl2_info.value
                 p2 = dl_dir / "determinism_repeat.jpg"
-                dl2.save_as(str(p2))
+                dl2_info.value.save_as(str(p2))
                 h2 = sha256_file(p2)
                 determinism_ok = (h2 == first_pass_hash)
                 print(f"[{'PASS' if determinism_ok else 'FAIL'}] DETERMINISM_SHA256               match={determinism_ok} ({first_pass_hash[:12]} vs {h2[:12]})")
 
             browser.close()
 
-        master_sheet = OUT_DIR / "master_contact_sheet.png"
-        build_master_sheet(sheet_paths, master_sheet)
+        pass_master = OUT_DIR / "master_contact_sheet.png"
+        fix_master = OUT_DIR / "master_autofix_sheet.png"
+        build_master_sheet(pass_sheets, pass_master)
+        build_master_sheet(fix_sheets, fix_master)
 
         all_cases_ok = all(r["gate_passed"] for r in results)
         runtime_clean = (len(console_errors) == 0 and len(page_errors) == 0 and len(failed_requests) == 0)
@@ -276,13 +305,14 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path]) -> int:
             "console_errors": console_errors,
             "page_errors": page_errors,
             "failed_requests": failed_requests,
-            "master_contact_sheet": str(master_sheet) if master_sheet.exists() else None,
+            "master_contact_sheet": str(pass_master) if pass_master.exists() else None,
+            "master_autofix_sheet": str(fix_master) if fix_master.exists() else None,
             "results": results,
         }
         (OUT_DIR / "report.json").write_text(json.dumps(summary, indent=2))
-        print("\n=== VERIFICATION SUMMARY ===")
+        print("\n=== 20-CASE 19-RULE VERIFICATION SUMMARY ===")
         print(f"Overall: {'PASS (EXIT 0)' if overall_passed else 'FAIL (EXIT 1)'}")
-        print(f"Cases:   {summary['cases_passed']}/{summary['cases_total']} passed")
+        print(f"Cases:   {summary['cases_passed']}/{summary['cases_total']} passed (5 PASS + 8 AUTO-FIXED + 7 HARD-BLOCKED)")
         print(f"Runtime: {len(console_errors)} console errors, {len(page_errors)} page errors, {len(failed_requests)} HTTP errors")
         print(f"Report:  {OUT_DIR / 'report.json'}")
         return 0 if overall_passed else 1
@@ -297,10 +327,10 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path]) -> int:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="5-Gate E2E Verification Runner")
-    parser.add_argument("--url", default="http://localhost:8080", help="App URL")
-    parser.add_argument("--start-cmd", default=None, help="Optional shell command to start app server")
-    parser.add_argument("--cwd", type=Path, default=Path(__file__).resolve().parent.parent, help="Working directory for start-cmd")
+    parser = argparse.ArgumentParser(description="5-Gate 20-Case E2E + Auto-Fix Verification Runner")
+    parser.add_argument("--url", default="http://localhost:8080")
+    parser.add_argument("--start-cmd", default=None)
+    parser.add_argument("--cwd", type=Path, default=Path(__file__).resolve().parent.parent)
     args = parser.parse_args()
     sys.exit(run_e2e(args.url, args.start_cmd, args.cwd))
 
