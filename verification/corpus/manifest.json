@@ -1,5 +1,5 @@
 {
-  "spec": "india_passport_seva_gpsp2_19rules",
+  "spec": "india_passport_seva_gpsp2_19rules_ofiq_photopass_v3",
   "cases": [
     {
       "id": "pass_01_studio_white",
@@ -30,6 +30,12 @@
       "file": "pass/pass_05_png_16x9_wide.png",
       "expect": "PASS",
       "desc": "16:9 wide landscape PNG -> exact 7:9 630x810 JPEG"
+    },
+    {
+      "id": "pass_06_transparent_png",
+      "file": "pass/pass_06_transparent_png.png",
+      "expect": "PASS",
+      "desc": "RGBA transparent PNG -> white pre-fill, zero black hair bleed"
     },
     {
       "id": "fix_01_tilted_face",
@@ -74,7 +80,10 @@
       "expect_codes": [
         "UNNATURAL_COLOR"
       ],
-      "desc": "Warm orange tungsten cast fixed by Auto White-Balance"
+      "forbid_codes": [
+        "RED_EYES"
+      ],
+      "desc": "Warm orange tungsten cast fixed by Auto WB (zero false RED_EYES!)"
     },
     {
       "id": "fix_06_hot_spots_forehead",
@@ -83,7 +92,7 @@
       "expect_codes": [
         "HOT_SPOTS"
       ],
-      "desc": "Forehead/nose specular glare fixed by Highlight Recovery"
+      "desc": "Forehead/nose specular glare fixed by eye-protected Highlight Recovery"
     },
     {
       "id": "fix_07_red_eyes",
@@ -92,7 +101,7 @@
       "expect_codes": [
         "RED_EYES"
       ],
-      "desc": "Flash red pupils fixed by Red-Eye Neutralizer"
+      "desc": "Flash red pupils fixed by circular Red-Eye Neutralizer"
     },
     {
       "id": "fix_08_multi_fix_combo",
@@ -104,6 +113,24 @@
         "UNNATURAL_COLOR"
       ],
       "desc": "Combined tilt + dim exposure + warm cast + beige wall fixed in 1 click"
+    },
+    {
+      "id": "fix_09_overexposed_bright",
+      "file": "fixable/fix_09_overexposed_bright.jpg",
+      "expect": "FIXABLE",
+      "expect_codes": [
+        "BAD_EXPOSURE"
+      ],
+      "desc": "Overexposed washed-out bright portrait fixed by Auto-Exposure"
+    },
+    {
+      "id": "fix_10_cool_blue_cast",
+      "file": "fixable/fix_10_cool_blue_cast.jpg",
+      "expect": "FIXABLE",
+      "expect_codes": [
+        "UNNATURAL_COLOR"
+      ],
+      "desc": "Cool blue fluorescent cast fixed by Auto White-Balance"
     },
     {
       "id": "fail_01_glasses",
@@ -166,7 +193,52 @@
       "expect_codes": [
         "NON_FRONTAL"
       ],
-      "desc": "Head turned 25 degrees sideways"
+      "desc": "Head turned sideways"
+    },
+    {
+      "id": "fail_08_bw_monochrome",
+      "file": "fail/fail_08_bw_monochrome.jpg",
+      "expect": "FAIL",
+      "expect_codes": [
+        "UNNATURAL_COLOR"
+      ],
+      "desc": "Black & white grayscale photo (cannot be fake-tinted!)"
+    },
+    {
+      "id": "fail_09_sunglasses_dark",
+      "file": "fail/fail_09_sunglasses_dark.jpg",
+      "expect": "FAIL",
+      "expect_codes": [
+        "GLASSES_REFLECTION"
+      ],
+      "desc": "Dark tinted sunglasses covering eyes"
+    },
+    {
+      "id": "fail_10_multiple_faces",
+      "file": "fail/fail_10_multiple_faces.jpg",
+      "expect": "FAIL",
+      "expect_codes": [
+        "MULTIPLE_FACES"
+      ],
+      "desc": "Group photo with 2 faces"
+    },
+    {
+      "id": "fail_11_crown_clipped",
+      "file": "fail/fail_11_crown_clipped.jpg",
+      "expect": "FAIL",
+      "expect_codes": [
+        "VERTICAL_POSITION"
+      ],
+      "desc": "Top of head cut off at y=0 (zero white-band padding!)"
+    },
+    {
+      "id": "fail_12_extreme_tilt_18deg",
+      "file": "fail/fail_12_extreme_tilt_18deg.jpg",
+      "expect": "FAIL",
+      "expect_codes": [
+        "TILTED_FACE"
+      ],
+      "desc": "Extreme 18 deg tilt (>14 deg auto-fix cap -> Retake Required)"
     }
   ]
 }

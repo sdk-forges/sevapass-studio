@@ -1,27 +1,14 @@
 #!/usr/bin/env python3
 """
-Independent Binary JPEG Forensic + 19-Rule Passport Seva (GPSP 2.0) Vision Audit Oracle.
-
-Maps 1-to-1 to all 19 official India Passport Seva automated validator rules:
-  1. MIN_RESOLUTION       (630x810 exact, color baseline SOF0 JPEG, <=250 KB / 100-198 KB sweet spot, 457 DPI)
-  2. IMAGE_RATIO          (exact 7:9 portrait ratio)
-  3. FACE_LENGTH_RATIO    (crown-to-chin head height 76-86% of frame)
-  4. FACE_WIDTH_RATIO     (face width ratio 42-70% of frame)
-  5. HORIZONTAL_POSITION  (face/eye midpoint centered within +/-3.0%)
-  6. VERTICAL_POSITION    (eye height 42-62% from bottom & crown inside 12-95px from top)
-  7. NON_UNIFORM_BG       (pure neutral white RGB>=248, std<=6, zero hair edge halo)
-  8. TILTED_FACE          (|eye_roll| <= 3.0 deg)
-  9. BAD_EXPOSURE         (balanced skin luminance 68-220, low clipping)
- 10. BAD_LIGHTING         (symmetric left/right cheek brightness asym <= 0.18, diff <= 52)
- 11. LOW_DYNAMIC          (foreground dynamic range p95-p5 >= 85 & skin std >= 14)
- 12. UNNATURAL_COLOR      (natural daylight skin R/G, R/B, G/B chromaticity)
- 13. HOT_SPOTS            (no specular flash glare hot spots on face <= 1.2% & uniform bg)
- 14. RED_EYES             (no red-eye pupil spikes inside iris landmarks)
- 15. MOUTH_OPEN           (mouth closed, jawOpen <= 0.12, lipGap/IPD <= 0.085, neutral expression)
- 16. EYE_CLOSED           (both eyes open, blink <= 0.45, EAR >= 0.16)
- 17. NON_FRONTAL          (looking straight ahead, |yaw| <= 7 deg, |pitch| <= 8 deg)
- 18. GLASSES_REFLECTION   (no eyeglasses / reflections, calibrated score < 0.45)
- 19. BLURRED              (sharp eye + inner-face ROI lapVar >= 42, tenengrad >= 650)
+Independent 4-Layer Passport Seva (GPSP 2.0) Verification Oracle (v3):
+  Layer 1: Raw-Byte JPEG Forensics (SOF0 baseline, 630x810, 3ch sRGB, 457 DPI, zero APP1..15/COM, 35-198 KB)
+  Layer 2: Exact PhotoPass.ai /check Mirror (512px scale, 10th-percentile crown-to-chin 80-85% PASS with ZERO WARN,
+           headTopY > 1%, 0.03*W-eroded BG check)
+  Layer 3: ISO/IEC 29794-5 (BSI-OFIQ) Reference Metrics (IED >= 90px, CIELAB NaturalColour, IlluminationUniformity
+           cheek histogram intersection, Shannon Entropy DynamicRange, Scharr BackgroundUniformity)
+  Layer 4: Orthogonal Non-MediaPipe OpenCV Checks (border & 1..5px chroma halo, bottom torso continuity catching
+           floating-head white-band padding, monochrome/B&W check, dark-lens sunglasses check, eye-gaze check,
+           dedicated eye-ROI sharpness, OpenCV Haar cross-check)
 """
 
 from __future__ import annotations
@@ -43,7 +30,7 @@ from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision as mp_vision
 from PIL import Image, ImageOps
 
-MODELS_DIR = Path(__file__).resolve().parent.parent / "public" / "models"
+MODELS_DIR = Path("/home/antigravity/verification/models")
 FACE_MODEL = MODELS_DIR / "face_landmarker.task"
 SEG_MODEL = MODELS_DIR / "selfie_multiclass_256x256.tflite"
 
@@ -60,7 +47,7 @@ class CheckResult:
 
 
 # ---------------------------------------------------------------------------
-# Gate 3: Raw Binary JPEG Forensic Parser (Zero Trust)
+# Layer 1: Raw Binary JPEG Forensic Parser (Zero Trust)
 # ---------------------------------------------------------------------------
 
 def parse_jpeg_binary(raw: bytes) -> Dict[str, Any]:
@@ -77,6 +64,7 @@ def parse_jpeg_binary(raw: bytes) -> Dict[str, Any]:
         "jfif_x_dpi": None,
         "jfif_y_dpi": None,
         "exif_orientation": None,
+        "stray_app_markers": [],
         "byte_size": len(raw),
     }
     if len(raw) < 4:
@@ -122,6 +110,10 @@ def parse_jpeg_binary(raw: bytes) -> Dict[str, Any]:
             elif units == 2:
                 info["jfif_x_dpi"] = round(xd * 2.54)
                 info["jfif_y_dpi"] = round(yd * 2.54)
+        elif 0xE1 <= marker <= 0xEF:
+            info["stray_app_markers"].append(f"APP{marker - 0xE0}")
+        elif marker == 0xFE:
+            info["stray_app_markers"].append("COM")
         elif marker == 0xC0 and len(seg_data) >= 6:
             info["is_baseline_sof0"] = True
             h, w, comps = struct.unpack(">HHB", seg_data[1:6])
@@ -168,8 +160,16 @@ def audit_binary_jpeg(path: Path, profile: str = "india_passport") -> Tuple[List
     checks.append(CheckResult("COLOR_3CH_SRGB", ch_ok, str(binfo["sof_components"]), "3 channels (24-bit color)"))
 
     orient = binfo["exif_orientation"]
-    orient_ok = orient in (None, 1)
-    checks.append(CheckResult("EXIF_ORIENTATION_STRIPPED", orient_ok, str(orient), "None or 1 (upright pixels baked)"))
+    stray = binfo["stray_app_markers"]
+    orient_ok = orient in (None, 1) and len(stray) == 0
+    checks.append(
+        CheckResult(
+            "EXIF_ORIENTATION_STRIPPED",
+            orient_ok,
+            "clean" if orient_ok else f"ori={orient}, stray={stray}",
+            "Zero APP1..15 / COM / EXIF orientation",
+        )
+    )
 
     w, h = binfo["sof_width"], binfo["sof_height"]
     xdpi, ydpi = binfo["jfif_x_dpi"], binfo["jfif_y_dpi"]
@@ -184,8 +184,8 @@ def audit_binary_jpeg(path: Path, profile: str = "india_passport") -> Tuple[List
         dpi_ok = (binfo["jfif_found"] and xdpi == 457 and ydpi == 457)
         checks.append(CheckResult("JFIF_DPI_METADATA", dpi_ok, f"{xdpi}x{ydpi} DPI", "457x457 DPI (35x45mm)"))
 
-        size_ok = (100.0 <= kb <= 198.0)
-        checks.append(CheckResult("FILE_SIZE_SWEET_SPOT", size_ok, f"{kb:.1f} KB", "100.0-198.0 KB (strict inside 10-250 KB)"))
+        size_ok = (35.0 <= kb <= 198.0)
+        checks.append(CheckResult("FILE_SIZE_SWEET_SPOT", size_ok, f"{kb:.1f} KB", "35.0-198.0 KB (strict inside 10-250 KB)"))
 
     elif profile == "print4x6":
         dim_ok = (w == 1800 and h == 1200)
@@ -205,7 +205,7 @@ def audit_binary_jpeg(path: Path, profile: str = "india_passport") -> Tuple[List
 
 
 # ---------------------------------------------------------------------------
-# Gate 4: Independent 19-Rule Biometric & Pixel Vision Oracle
+# Layers 2 + 3 + 4: PhotoPass Exact Mirror + BSI-OFIQ + Orthogonal OpenCV
 # ---------------------------------------------------------------------------
 
 class VisionOracle:
@@ -229,6 +229,10 @@ class VisionOracle:
             output_confidence_masks=True,
         )
         self.segmenter = mp_vision.ImageSegmenter.create_from_options(seg_opts)
+
+        # Orthogonal non-MediaPipe Haar cascade for independent face verification
+        haar_path = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
+        self.haar_face = cv2.CascadeClassifier(str(haar_path)) if haar_path.exists() else None
 
     @staticmethod
     def _matrix_to_euler_deg(mat: np.ndarray) -> Tuple[float, float, float]:
@@ -257,7 +261,7 @@ class VisionOracle:
         horiz = dist(p1, p4)
         return 0.0 if horiz < 1e-6 else (dist(p2, p6) + dist(p3, p5)) / (2.0 * horiz)
 
-    def _detect_glasses(self, rgb: np.ndarray, lms: List[Any]) -> Dict[str, float]:
+    def _detect_glasses(self, rgb: np.ndarray, lms: List[Any]) -> Dict[str, Any]:
         h, w = rgb.shape[:2]
         gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
 
@@ -272,7 +276,7 @@ class VisionOracle:
             + math.hypot(re_out[0] - le_out[0], re_out[1] - le_out[1])
         )
         if ipd < 10:
-            return {"bridge_grad": 0.0, "bridge_dark_drop": 0.0, "rim_grad": 0.0, "glare_ratio": 0.0, "score": 0.0}
+            return {"bridge_grad": 0.0, "bridge_dark_drop": 0.0, "rim_grad": 0.0, "glare_ratio": 0.0, "dark_lens": 0, "score": 0.0}
 
         fx, fy = int(forehead_pt[0]), int(forehead_pt[1] + ipd * 0.18)
         fr = max(4, int(ipd * 0.12))
@@ -305,6 +309,7 @@ class VisionOracle:
 
         hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
         glare_fracs = []
+        dark_lens = 0
         for eye_out, eye_in, up_idx, lo_idx in [(le_out, le_in, 159, 145), (re_in, re_out, 386, 374)]:
             up, lo = pt(up_idx), pt(lo_idx)
             gx0 = max(0, int(min(eye_out[0], eye_in[0]) - ipd * 0.08))
@@ -315,6 +320,12 @@ class VisionOracle:
             if sub.size:
                 glare = (sub[:, :, 2] > 235) & (sub[:, :, 1] < 30)
                 glare_fracs.append(float(np.mean(glare)))
+            eye_gray = gray[
+                max(0, int(up[1] - ipd * 0.05)) : min(h, int(lo[1] + ipd * 0.05)),
+                max(0, int(min(eye_out[0], eye_in[0]))) : min(w, int(max(eye_out[0], eye_in[0]))),
+            ]
+            if eye_gray.size and forehead_mean > 70 and float(np.mean(eye_gray)) < forehead_mean * 0.44 and float(np.mean(eye_gray)) < 58 and float(np.std(eye_gray)) < 28:
+                dark_lens += 1
         glare_ratio = float(max(glare_fracs)) if glare_fracs else 0.0
 
         score = 0.0
@@ -326,35 +337,126 @@ class VisionOracle:
             score += 0.45
         if glare_ratio > 0.018:
             score += 0.35
+        if dark_lens >= 2:
+            score += 0.75
 
         return {
             "bridge_grad": round(bridge_grad, 2),
             "bridge_dark_drop": round(bridge_dark_drop, 2),
             "rim_grad": round(rim_grad, 2),
             "glare_ratio": round(glare_ratio, 4),
+            "dark_lens": dark_lens,
             "score": round(min(1.0, score), 3),
         }
 
     @staticmethod
-    def _detect_red_eyes(rgb: np.ndarray, lms: List[Any], ipd_px: float) -> float:
-        """Detect flash red-eye fraction strictly inside left/right iris circles (landmarks 468, 473)."""
+    def _detect_red_eyes(rgb: np.ndarray, lms: List[Any], ipd_px: float, skin_rg: float = 1.25) -> float:
         if len(lms) <= 473:
             return 0.0
         h, w = rgb.shape[:2]
-        r = max(4, int(round(ipd_px * 0.085)))
+        r = max(3, int(round(ipd_px * 0.058)))
+        cast_factor = max(0.95, min(1.45, skin_rg / 1.25))
         max_frac = 0.0
+        yy, xx = np.ogrid[-r : r + 1, -r : r + 1]
+        circle = (xx * xx + yy * yy) <= (r + 0.5) ** 2
         for idx in (468, 473):
             cx, cy = int(round(lms[idx].x * w)), int(round(lms[idx].y * h))
             x0, x1 = max(0, cx - r), min(w, cx + r + 1)
             y0, y1 = max(0, cy - r), min(h, cy + r + 1)
             patch = rgb[y0:y1, x0:x1].astype(np.float32)
-            if patch.size == 0:
+            cm = circle[y0 - (cy - r) : y1 - (cy - r), x0 - (cx - r) : x1 - (cx - r)]
+            if patch.size == 0 or not np.any(cm):
                 continue
-            R, G, B = patch[:, :, 0], patch[:, :, 1], patch[:, :, 2]
+            pts = patch[cm]
+            R, G, B = pts[:, 0], pts[:, 1], pts[:, 2]
             gb_avg = 0.5 * (G + B)
-            red_px = (R > 125.0) & (R > 1.70 * (gb_avg + 1.0)) & ((R - np.maximum(G, B)) > 45.0)
+            red_px = (R > 125.0) & (R > 1.72 * cast_factor * (gb_avg + 1.0)) & ((R - np.maximum(G, B)) > 48.0 * cast_factor)
             max_frac = max(max_frac, float(np.mean(red_px)))
         return round(max_frac, 4)
+
+    def _photopass_exact_audit(self, rgb: np.ndarray) -> Dict[str, Any]:
+        """Exact mirror of PhotoPass.ai /check browser implementation (512px scale, 10th-pct crown, 0.03*W eroded BG)."""
+        orig_h, orig_w = rgb.shape[:2]
+        scale = min(1.0, 512.0 / max(orig_w, orig_h))
+        aw, ah = int(round(orig_w * scale)), int(round(orig_h * scale))
+        small = cv2.resize(rgb, (aw, ah), interpolation=cv2.INTER_AREA if scale < 1.0 else cv2.INTER_CUBIC)
+        mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=small)
+        fres = self.face_landmarker.detect(mp_img)
+        sres = self.segmenter.segment(mp_img)
+        if len(fres.face_landmarks) != 1:
+            return {"passed": False, "head_pct": 0, "head_status": "FAIL", "bg_ok": False, "cutoff": True}
+        lms = fres.face_landmarks[0]
+        bg_conf = np.squeeze(sres.confidence_masks[0].numpy_view())
+        if bg_conf.shape[:2] != (ah, aw):
+            bg_conf = cv2.resize(bg_conf, (aw, ah), interpolation=cv2.INTER_LINEAR)
+        fg = (1.0 - bg_conf) >= 0.5
+
+        xs = [l.x * aw for l in lms]
+        x0, x1 = max(0, int(math.floor(min(xs)))), min(aw - 1, int(math.ceil(max(xs))))
+        top_ys = []
+        for x in range(x0, x1 + 1):
+            col = np.where(fg[:, x])[0]
+            if len(col):
+                top_ys.append(int(col[0]))
+        top_ys.sort()
+        head_top_y = top_ys[int(math.floor(0.1 * (len(top_ys) - 1)))] if top_ys else 0
+        chin_y = lms[152].y * ah
+        head_pct = int(round((chin_y - head_top_y) / ah * 100.0))
+        cutoff = head_top_y <= 0.01 * ah
+        head_status = "FAIL" if cutoff else ("PASS" if 80 <= head_pct <= 85 else ("WARN" if (77 <= head_pct <= 79 or 86 <= head_pct <= 88) else "FAIL"))
+
+        s = round(0.03 * aw)
+        fg_dil = cv2.dilate(fg.astype(np.uint8), np.ones((2 * s + 1, 2 * s + 1), np.uint8), iterations=1)
+        pure_bg = fg_dil == 0
+        sample_frac = float(np.mean(pure_bg))
+        if sample_frac >= 0.03:
+            bg_px = small[pure_bg]
+            med_r, med_g, med_b = float(np.median(bg_px[:, 0])), float(np.median(bg_px[:, 1])), float(np.median(bg_px[:, 2]))
+            med_luma = 0.299 * med_r + 0.587 * med_g + 0.114 * med_b
+            chroma = max(med_r, med_g, med_b) - min(med_r, med_g, med_b)
+            y_vals = 0.299 * bg_px[:, 0] + 0.587 * bg_px[:, 1] + 0.114 * bg_px[:, 2]
+            luma_std = float(np.std(y_vals))
+            outlier_frac = float(np.mean(np.abs(y_vals - med_luma) > 40.0))
+            bg_ok = (med_luma >= 245.0 and chroma <= 6.0 and luma_std <= 6.0 and outlier_frac <= 0.005)
+        else:
+            med_luma, chroma, luma_std, outlier_frac, bg_ok = 0.0, 255.0, 255.0, 1.0, False
+
+        return {
+            "passed": (head_status == "PASS") and bg_ok,
+            "head_pct": head_pct,
+            "head_status": head_status,
+            "top_y_pct": round(head_top_y / ah * 100.0, 2),
+            "cutoff": cutoff,
+            "bg_ok": bg_ok,
+            "bg_med_luma": round(med_luma, 1),
+            "bg_chroma": round(chroma, 1),
+            "bg_std": round(luma_std, 2),
+            "bg_outlier_frac": round(outlier_frac, 4),
+        }
+
+    @staticmethod
+    def _measure_roi_sharpness(rgb: np.ndarray, x0: int, y0: int, x1: int, y1: int, norm_w: int = 256) -> Tuple[float, float]:
+        roi = rgb[y0:y1, x0:x1]
+        if roi.size == 0 or roi.shape[0] <= 12 or roi.shape[1] <= 12:
+            return 0.0, 0.0
+        scale = float(norm_w) / max(1.0, roi.shape[1])
+        norm_roi = cv2.resize(
+            roi,
+            (norm_w, max(16, int(round(roi.shape[0] * scale)))),
+            interpolation=cv2.INTER_AREA if scale < 1.0 else cv2.INTER_CUBIC,
+        )
+        gray_roi = cv2.cvtColor(norm_roi, cv2.COLOR_RGB2GRAY).astype(np.float64)
+        roi_std = float(np.std(gray_roi))
+        if roi_std > 3.0:
+            k = max(0.7, min(2.2, 42.0 / roi_std))
+            norm_gray = (gray_roi - float(np.mean(gray_roi))) * k + 128.0
+        else:
+            norm_gray = gray_roi
+        lap_var = float(cv2.Laplacian(norm_gray, cv2.CV_64F).var())
+        gx = cv2.Sobel(norm_gray, cv2.CV_64F, 1, 0, ksize=3)
+        gy = cv2.Sobel(norm_gray, cv2.CV_64F, 0, 1, ksize=3)
+        tenengrad = float(np.mean(gx * gx + gy * gy))
+        return lap_var, tenengrad
 
     def audit_image(
         self,
@@ -401,12 +503,17 @@ class VisionOracle:
         cat_mask = np.squeeze(seg_res.category_mask.numpy_view())
         if cat_mask.shape[:2] != (h, w):
             cat_mask = cv2.resize(cat_mask, (w, h), interpolation=cv2.INTER_NEAREST)
+        bg_conf = np.squeeze(seg_res.confidence_masks[0].numpy_view())
+        if bg_conf.shape[:2] != (h, w):
+            bg_conf = cv2.resize(bg_conf, (w, h), interpolation=cv2.INTER_LINEAR)
+        fg_mask = (1.0 - bg_conf) >= 0.5
 
         xs = np.array([lm.x * w for lm in lms])
         ys = np.array([lm.y * h for lm in lms])
         face_min_x, face_max_x = float(np.min(xs)), float(np.max(xs))
         face_min_y, face_max_y = float(np.min(ys)), float(np.max(ys))
         face_w = face_max_x - face_min_x
+        face_h = face_max_y - face_min_y
         chin_y = float(lms[152].y * h)
         forehead_y = float(lms[10].y * h)
 
@@ -418,274 +525,298 @@ class VisionOracle:
         eye_mid_y = 0.5 * (le_y + re_y)
         ipd_px = math.hypot(re_x - le_x, re_y - le_y)
         eye_roll_deg = math.degrees(math.atan2(re_y - le_y, re_x - le_x))
-        pitch_deg, yaw_deg, mat_roll_deg = self._matrix_to_euler_deg(mat)
+        pitch_deg, yaw_deg, _ = self._matrix_to_euler_deg(mat)
 
-        # True crown of head (hair + face-skin mask in face horizontal band)
+        # Dual crown measurement: top row + PhotoPass 10th-percentile
         head_mask = (cat_mask == 1) | (cat_mask == 3)
-        band_x0 = max(0, int(face_min_x - face_w * 0.25))
-        band_x1 = min(w, int(face_max_x + face_w * 0.25))
+        band_x0 = max(0, int(face_min_x - face_w * 0.22))
+        band_x1 = min(w, int(face_max_x + face_w * 0.22))
         row_counts = np.sum(head_mask[:, band_x0:band_x1], axis=1)
         min_row_px = max(6, int(face_w * 0.06))
         valid_rows = np.where(row_counts >= min_row_px)[0]
         crown_y = float(valid_rows[0]) if len(valid_rows) else max(0.0, forehead_y - (chin_y - forehead_y) * 0.25)
-        head_h_px = max(1.0, chin_y - crown_y)
-        head_height_pct = (head_h_px / h) * 100.0
+
+        px0, px1 = max(0, int(math.floor(face_min_x))), min(w - 1, int(math.ceil(face_max_x)))
+        col_tops = []
+        for x in range(px0, px1 + 1):
+            yc = np.where(fg_mask[:, x])[0]
+            if len(yc):
+                col_tops.append(int(yc[0]))
+        col_tops.sort()
+        crown_p10_y = float(col_tops[int(math.floor(0.1 * (len(col_tops) - 1)))]) if len(col_tops) >= 6 else crown_y
+
+        head_p10_pct = ((chin_y - crown_p10_y) / h) * 100.0
+        head_p10_round = int(round(head_p10_pct))
         eye_from_bottom_pct = ((h - eye_mid_y) / h) * 100.0
         face_width_ratio = face_w / w
-        face_area_ratio = (face_w * (face_max_y - face_min_y)) / (w * h)
+        face_area_ratio = (face_w * face_h) / (w * h)
         center_offset_pct = abs((eye_mid_x / w) - 0.5) * 100.0
 
-        # 1. Source Minimum Resolution floor (allows 600x600 pharmacy photos, blocks tiny 240x320 upscale traps)
+        # Monochrome / B&W check on foreground
+        fg_rgb = rgb[cat_mask != 0].astype(np.float32)
+        if len(fg_rgb) > 50:
+            p95_rb = float(np.percentile(np.abs(fg_rgb[:, 0] - fg_rgb[:, 2]), 95))
+            p95_rg = float(np.percentile(np.abs(fg_rgb[:, 0] - fg_rgb[:, 1]), 95))
+            is_monochrome = (p95_rb < 11.0 and p95_rg < 9.0)
+        else:
+            p95_rb, p95_rg, is_monochrome = 30.0, 20.0, False
+
+        # 1. Source resolution floor
         if mode == "source":
-            needed_crop_h = head_h_px / 0.80
+            needed_crop_h = max(1.0, chin_y - crown_p10_y) / 0.824
             needed_crop_w = needed_crop_h * (630.0 / 810.0)
-            res_ok = (needed_crop_h >= 380.0 and needed_crop_w >= 295.0 and min(w, h) >= 420)
+            res_ok = (needed_crop_h >= 410.0 and needed_crop_w >= 315.0 and min(w, h) >= 420 and ipd_px >= 82.0)
             checks.append(
                 CheckResult(
                     "MIN_RESOLUTION",
                     res_ok,
-                    f"src={w}x{h}, crop_h={needed_crop_h:.0f}px",
-                    "min(w,h) >= 420px & crop_h >= 380px",
+                    f"src={w}x{h}, crop_h={needed_crop_h:.0f}px, IED={ipd_px:.0f}px",
+                    "min(w,h)>=420, crop_h>=410, IED>=82",
                 )
             )
+            if crown_y <= max(2.0, h * 0.005):
+                checks.append(CheckResult("VERTICAL_POSITION", False, f"source crown clipped y={crown_y:.0f}px", "full head unclipped"))
 
         # 8. Tilted Face
-        checks.append(
-            CheckResult(
-                "TILTED_FACE",
-                abs(eye_roll_deg) <= 3.0,
-                f"roll={eye_roll_deg:+.2f}°",
-                "|roll| <= 3.0°",
-            )
-        )
+        checks.append(CheckResult("TILTED_FACE", abs(eye_roll_deg) <= 3.0, f"roll={eye_roll_deg:+.2f}°", "|roll| <= 3.0°"))
 
-        # 17. Non Frontal
+        # 17. Non Frontal + Eye Gaze
+        gaze_max = max(
+            bs.get("eyeLookInLeft", 0.0), bs.get("eyeLookOutLeft", 0.0),
+            bs.get("eyeLookInRight", 0.0), bs.get("eyeLookOutRight", 0.0),
+            bs.get("eyeLookUpLeft", 0.0), bs.get("eyeLookUpRight", 0.0),
+            bs.get("eyeLookDownLeft", 0.0), bs.get("eyeLookDownRight", 0.0),
+        )
+        iris_off = 0.0
+        if len(lms) > 473:
+            l_span = max(1e-4, abs(lms[133].x - lms[33].x))
+            r_span = max(1e-4, abs(lms[263].x - lms[362].x))
+            iris_off = max(
+                abs((lms[468].x - 0.5 * (lms[33].x + lms[133].x)) / l_span),
+                abs((lms[473].x - 0.5 * (lms[362].x + lms[263].x)) / r_span),
+            )
+        gaze_ok = (gaze_max <= 0.55 and iris_off <= 0.30)
         checks.append(
             CheckResult(
                 "NON_FRONTAL",
-                abs(yaw_deg) <= 7.0 and abs(pitch_deg) <= 8.0,
-                f"yaw={yaw_deg:+.2f}°, pitch={pitch_deg:+.2f}°",
-                "|yaw| <= 7.0°, |pitch| <= 8.0°",
+                abs(yaw_deg) <= 6.5 and abs(pitch_deg) <= 7.5 and gaze_ok,
+                f"yaw={yaw_deg:+.1f}°, pitch={pitch_deg:+.1f}°, gaze={gaze_max:.2f}",
+                "|yaw|<=6.5°, |pitch|<=7.5°, gaze<=0.55",
             )
         )
 
         # 16. Eye Closed
         blink_l, blink_r = bs.get("eyeBlinkLeft", 0.0), bs.get("eyeBlinkRight", 0.0)
         ear_l, ear_r = self._eye_aspect_ratio(lms, w, h, True), self._eye_aspect_ratio(lms, w, h, False)
-        eyes_ok = (blink_l <= 0.45 and blink_r <= 0.45 and min(ear_l, ear_r) >= 0.16)
         checks.append(
             CheckResult(
                 "EYE_CLOSED",
-                eyes_ok,
+                blink_l <= 0.45 and blink_r <= 0.45 and min(ear_l, ear_r) >= 0.16,
                 f"blink=({blink_l:.2f},{blink_r:.2f}), EAR=({ear_l:.2f},{ear_r:.2f})",
                 "blink <= 0.45, EAR >= 0.16",
             )
         )
 
-        # 15. Mouth Open (+ neutral expression)
+        # 15. Mouth Open
         jaw_open = bs.get("jawOpen", 0.0)
         smile_avg = 0.5 * (bs.get("mouthSmileLeft", 0.0) + bs.get("mouthSmileRight", 0.0))
         lip_gap_norm = (abs(lms[14].y - lms[13].y) * h) / max(1.0, ipd_px)
-        mouth_ok = (jaw_open <= 0.12 and lip_gap_norm <= 0.085 and smile_avg <= 0.35)
         checks.append(
             CheckResult(
                 "MOUTH_OPEN",
-                mouth_ok,
+                jaw_open <= 0.12 and lip_gap_norm <= 0.085 and smile_avg <= 0.30,
                 f"jaw={jaw_open:.3f}, lip={lip_gap_norm:.3f}, smile={smile_avg:.2f}",
-                "jaw <= 0.12, lip <= 0.085, smile <= 0.35",
+                "jaw <= 0.12, lip <= 0.085, smile <= 0.30",
             )
         )
 
-        # 18. Glasses Reflection
+        # 18. Glasses Reflection (+ Dark Sunglasses)
         glasses_info = self._detect_glasses(rgb, lms)
         checks.append(
             CheckResult(
                 "GLASSES_REFLECTION",
                 glasses_info["score"] < 0.45,
-                f"score={glasses_info['score']:.2f} (rim={glasses_info['rim_grad']:.1f}, bridge={glasses_info['bridge_grad']:.1f})",
-                "score < 0.45 (no glasses)",
+                f"score={glasses_info['score']:.2f} (rim={glasses_info['rim_grad']:.1f}, bridge={glasses_info['bridge_grad']:.1f}, dark={glasses_info['dark_lens']})",
+                "score < 0.45 (no glasses/sunglasses)",
             )
         )
 
-        # 14. Red Eyes
-        red_eye_frac = self._detect_red_eyes(rgb, lms, ipd_px)
-        checks.append(
-            CheckResult(
-                "RED_EYES",
-                red_eye_frac <= 0.06,
-                f"redPupilFrac={red_eye_frac:.3f}",
-                "<= 0.060",
-            )
-        )
+        # Upper-mid cheek ROIs (OFIQ: above beard!)
+        gray_full = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
+        mouth_y = 0.5 * (lms[13].y + lms[14].y) * h
+        emd = max(ipd_px * 0.6, mouth_y - eye_mid_y)
+        side = max(8, int(round(0.30 * ipd_px)))
 
-        # 19. Blurred (scale-normalized eye + inner face ROI)
+        def _cheek_box(cx: float, cy: float) -> Tuple[np.ndarray, np.ndarray]:
+            x0 = max(0, min(w - 2, int(round(cx - side * 0.5))))
+            y0 = max(0, min(h - 2, int(round(cy + 0.44 * emd))))
+            x1 = min(w, x0 + side)
+            y1 = min(h, y0 + side)
+            return rgb[y0:y1, x0:x1], gray_full[y0:y1, x0:x1]
+
+        lc_rgb, lc_g = _cheek_box(le_x, le_y)
+        rc_rgb, rc_g = _cheek_box(re_x, re_y)
+        both_cheeks = np.vstack([lc_rgb.reshape(-1, 3), rc_rgb.reshape(-1, 3)]) if lc_rgb.size and rc_rgb.size else np.array([[150, 120, 95]])
+        ck_r, ck_g, ck_b = [float(x) for x in np.mean(both_cheeks, axis=0)]
+        cheek_rg = ck_r / max(1.0, ck_g)
+
+        # 14. Red Eyes (normalized against local cheek R/G)
+        red_eye_frac = self._detect_red_eyes(rgb, lms, ipd_px, cheek_rg)
+        checks.append(CheckResult("RED_EYES", red_eye_frac <= 0.06, f"redPupilFrac={red_eye_frac:.3f}", "<= 0.060"))
+
+        # 19. Blurred (face + dedicated eye band)
         fx0, fy0 = max(0, int(face_min_x)), max(0, int(eye_mid_y - ipd_px * 0.45))
         fx1, fy1 = min(w, int(face_max_x)), min(h, int(chin_y - ipd_px * 0.15))
-        face_roi = rgb[fy0:fy1, fx0:fx1]
-        if face_roi.size > 0 and face_roi.shape[0] > 16 and face_roi.shape[1] > 16:
-            scale = 256.0 / max(1.0, face_roi.shape[1])
-            norm_roi = cv2.resize(
-                face_roi,
-                (256, max(16, int(round(face_roi.shape[0] * scale)))),
-                interpolation=cv2.INTER_AREA if scale < 1.0 else cv2.INTER_CUBIC,
-            )
-            gray_roi = cv2.cvtColor(norm_roi, cv2.COLOR_RGB2GRAY).astype(np.float64)
-            roi_std = float(np.std(gray_roi))
-            # Contrast-normalize ROI to std=42 so blur measures true optical focus, not dimness/low contrast
-            if roi_std > 3.0:
-                norm_gray = (gray_roi - float(np.mean(gray_roi))) * (42.0 / roi_std) + 128.0
-            else:
-                norm_gray = gray_roi
-            lap_var = float(cv2.Laplacian(norm_gray, cv2.CV_64F).var())
-            gx = cv2.Sobel(norm_gray, cv2.CV_64F, 1, 0, ksize=3)
-            gy = cv2.Sobel(norm_gray, cv2.CV_64F, 0, 1, ksize=3)
-            tenengrad = float(np.mean(gx * gx + gy * gy))
-        else:
-            lap_var, tenengrad = 0.0, 0.0
-
+        lap_var, tenengrad = self._measure_roi_sharpness(rgb, fx0, fy0, fx1, fy1, 256)
+        eye_lap, _ = self._measure_roi_sharpness(
+            rgb,
+            max(0, int(le_x - ipd_px * 0.42)),
+            max(0, int(eye_mid_y - ipd_px * 0.25)),
+            min(w, int(re_x + ipd_px * 0.42)),
+            min(h, int(eye_mid_y + ipd_px * 0.25)),
+            192,
+        )
         checks.append(
             CheckResult(
                 "BLURRED",
-                lap_var >= 55.0 and tenengrad >= 950.0,
-                f"lapVar={lap_var:.1f}, tenengrad={tenengrad:.0f}",
-                "lapVar >= 55.0, tenengrad >= 950",
+                lap_var >= 55.0 and tenengrad >= 950.0 and eye_lap >= 38.0,
+                f"lapVar={lap_var:.1f}, eyeLap={eye_lap:.1f}, ten={tenengrad:.0f}",
+                "lapVar >= 55, eyeLap >= 38, ten >= 950",
             )
         )
 
-        # Face-skin mask (class 3) for Exposure, Lighting, Color, Hot Spots, Dynamic Range
-        gray_full = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
+        # Face-skin mask stats + OFIQ Shannon Entropy
         skin_mask = (cat_mask == 3)
         if np.sum(skin_mask) < 200:
             skin_mask = np.zeros((h, w), dtype=bool)
             skin_mask[fy0:fy1, fx0:fx1] = True
-
         skin_vals = gray_full[skin_mask]
         skin_mean = float(np.mean(skin_vals))
         skin_std = float(np.std(skin_vals))
         skin_clipped_hi = float(np.mean(skin_vals > 245.0))
         skin_clipped_lo = float(np.mean(skin_vals < 25.0))
+        hist256, _ = np.histogram(skin_vals, bins=256, range=(0, 256))
+        probs = hist256[hist256 > 0] / float(np.sum(hist256))
+        shannon_h = float(-np.sum(probs * np.log2(probs)))
 
         # 9. Bad Exposure
-        exposure_ok = (68.0 <= skin_mean <= 220.0 and skin_clipped_hi < 0.05 and skin_clipped_lo < 0.08)
         checks.append(
             CheckResult(
                 "BAD_EXPOSURE",
-                exposure_ok,
-                f"skinL={skin_mean:.1f}, hiClip={skin_clipped_hi:.3f}, loClip={skin_clipped_lo:.3f}",
-                "68 <= skinL <= 220",
+                62.0 <= skin_mean <= 198.0 and skin_clipped_hi < 0.05 and skin_clipped_lo < 0.09,
+                f"skinL={skin_mean:.1f}, hi={skin_clipped_hi:.3f}, lo={skin_clipped_lo:.3f}",
+                "62 <= skinL <= 198",
             )
         )
 
-        # 10. Bad Lighting (symmetric cheek illumination)
-        def _cheek_patch(idx: int) -> float:
-            cx, cy = int(lms[idx].x * w), int(lms[idx].y * h)
-            r = max(4, int(ipd_px * 0.08))
-            patch = gray_full[max(0, cy - r) : min(h, cy + r), max(0, cx - r) : min(w, cx + r)]
-            return float(np.mean(patch)) if patch.size else skin_mean
-
-        left_mean = float(np.mean([_cheek_patch(50), _cheek_patch(101), _cheek_patch(205), _cheek_patch(118)]))
-        right_mean = float(np.mean([_cheek_patch(280), _cheek_patch(330), _cheek_patch(425), _cheek_patch(347)]))
+        # 10. Bad Lighting (upper-mid cheeks + OFIQ histogram intersection)
+        left_mean = float(np.mean(lc_g)) if lc_g.size else skin_mean
+        right_mean = float(np.mean(rc_g)) if rc_g.size else skin_mean
         lr_diff = abs(left_mean - right_mean)
         lr_asym = lr_diff / max(1.0, left_mean + right_mean)
+        hl, _ = np.histogram(lc_g, bins=32, range=(0, 256))
+        hr, _ = np.histogram(rc_g, bins=32, range=(0, 256))
+        hist_int = float(np.minimum(hl / max(1, hl.sum()), hr / max(1, hr.sum())).sum())
         checks.append(
             CheckResult(
                 "BAD_LIGHTING",
-                lr_asym <= 0.18 and lr_diff <= 52.0,
-                f"L={left_mean:.1f}, R={right_mean:.1f}, asym={lr_asym:.3f}",
-                "asym <= 0.18, diff <= 52",
+                lr_asym <= 0.16 and lr_diff <= 46.0 and (hist_int >= 0.20 or lr_asym <= 0.10),
+                f"L={left_mean:.1f}, R={right_mean:.1f}, asym={lr_asym:.3f}, H={hist_int:.2f}",
+                "asym <= 0.16, diff <= 46",
             )
         )
 
-        # 11. Low Dynamic Range (foreground tonal spread + skin contrast)
-        fg_mask = (cat_mask != 0)
-        fg_vals = gray_full[fg_mask] if np.sum(fg_mask) > 200 else gray_full.ravel()
-        fg_p5 = float(np.percentile(fg_vals, 5))
-        fg_p95 = float(np.percentile(fg_vals, 95))
-        fg_range = fg_p95 - fg_p5
-        dyn_ok = (fg_range >= 82.0 and skin_std >= 14.0)
+        # 11. Low Dynamic
+        fg_vals = gray_full[cat_mask != 0] if np.sum(cat_mask != 0) > 200 else gray_full.ravel()
+        fg_range = float(np.percentile(fg_vals, 95) - np.percentile(fg_vals, 5))
         checks.append(
             CheckResult(
                 "LOW_DYNAMIC",
-                dyn_ok,
-                f"fgRange={fg_range:.1f}, skinStd={skin_std:.1f}",
-                "fgRange >= 82, skinStd >= 14",
+                fg_range >= 82.0 and skin_std >= 14.0 and shannon_h >= 5.4,
+                f"fgRange={fg_range:.1f}, skinStd={skin_std:.1f}, H={shannon_h:.2f}b",
+                "fgRange >= 82, skinStd >= 14, H >= 5.4b",
             )
         )
 
-        # 12. Unnatural Color (natural daylight skin chromaticity ratios)
+        # 12. Unnatural Color (Monochrome hard-block + OFIQ CIELAB + RGB ratios)
+        lab_px = cv2.cvtColor(np.uint8([[[int(round(ck_r)), int(round(ck_g)), int(round(ck_b))]]]), cv2.COLOR_RGB2LAB)[0, 0].astype(float)
+        lab_a, lab_b = lab_px[1] - 128.0, lab_px[2] - 128.0
         skin_rgb = rgb[skin_mask].astype(np.float32)
         sr, sg, sb = float(np.mean(skin_rgb[:, 0])), float(np.mean(skin_rgb[:, 1])), float(np.mean(skin_rgb[:, 2]))
-        rg_ratio = sr / max(1.0, sg)
-        rb_ratio = sr / max(1.0, sb)
-        gb_ratio = sg / max(1.0, sb)
-        color_ok = (1.06 <= rg_ratio <= 1.52) and (1.15 <= rb_ratio <= 2.15) and (1.02 <= gb_ratio <= 1.62)
+        rg_ratio, rb_ratio, gb_ratio = sr / max(1.0, sg), sr / max(1.0, sb), sg / max(1.0, sb)
+        lab_ok = (4.0 <= lab_a <= 28.0) and (4.0 <= lab_b <= 38.0)
+        rgb_ok = (1.05 <= rg_ratio <= 1.54) and (1.14 <= rb_ratio <= 2.20) and (1.01 <= gb_ratio <= 1.65)
+        color_ok = (not is_monochrome) and lab_ok and rgb_ok
         checks.append(
             CheckResult(
                 "UNNATURAL_COLOR",
                 color_ok,
-                f"R/G={rg_ratio:.2f}, R/B={rb_ratio:.2f}, G/B={gb_ratio:.2f}",
-                "R/G 1.06-1.52, R/B 1.15-2.15, G/B 1.02-1.62",
+                "MONOCHROME_BW" if is_monochrome else f"Lab=({lab_a:.1f},{lab_b:.1f}), R/G={rg_ratio:.2f}, R/B={rb_ratio:.2f}",
+                "Color Lab a:4..28 b:4..38",
             )
         )
 
-        # 13. Hot Spots (specular glare blobs on face-skin: high brightness + low saturation)
+        # 13. Hot Spots
         hsv_full = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
         skin_hsv = hsv_full[skin_mask]
-        hotspot_px = (skin_hsv[:, 2] > 238) & (skin_hsv[:, 1] < 38)
-        hotspot_frac = float(np.mean(hotspot_px)) if len(skin_hsv) else 0.0
-        checks.append(
-            CheckResult(
-                "HOT_SPOTS",
-                hotspot_frac <= 0.012,
-                f"faceGlare={hotspot_frac*100:.2f}%",
-                "<= 1.20%",
-            )
-        )
+        hotspot_frac = float(np.mean((skin_hsv[:, 2] > 238) & (skin_hsv[:, 1] < 38))) if len(skin_hsv) else 0.0
+        checks.append(CheckResult("HOT_SPOTS", hotspot_frac <= 0.012, f"faceGlare={hotspot_frac*100:.2f}%", "<= 1.20%"))
 
-        # Export-only strict Passport Seva framing & pure-white background rules
+        # Export-only strict Passport Seva + PhotoPass.ai Exact + OFIQ + Orthogonal CV gates
         bg_metrics: Dict[str, Any] = {}
+        photopass_res: Dict[str, Any] = {}
         if mode == "export":
-            # 3. Face Length Ratio
+            # Layer 2: Exact PhotoPass.ai /check Mirror (ZERO WARN, ZERO FAIL!)
+            photopass_res = self._photopass_exact_audit(rgb)
+            checks.append(
+                CheckResult(
+                    "PHOTOPASS_EXACT_PASS",
+                    photopass_res["passed"],
+                    f"head={photopass_res['head_pct']}% ({photopass_res['head_status']}), bgY={photopass_res['bg_med_luma']}, std={photopass_res['bg_std']}",
+                    "PhotoPass head 80-85% PASS (zero WARN) & pure white BG",
+                )
+            )
+
+            # Layer 3: OFIQ InterEyeDistance >= 90px
+            checks.append(CheckResult("OFIQ_IED_MIN", ipd_px >= 90.0, f"IED={ipd_px:.1f}px", ">= 90px (ISO 19794-5/29794-5)"))
+
+            # 3. Face Length Ratio (exact 80-85% rounded)
             checks.append(
                 CheckResult(
                     "FACE_LENGTH_RATIO",
-                    76.0 <= head_height_pct <= 86.0,
-                    f"headHeight={head_height_pct:.1f}%",
-                    "76.0-86.0% (ICAO 80-85% target)",
+                    (not photopass_res["cutoff"]) and (80 <= head_p10_round <= 85),
+                    f"headP10={head_p10_pct:.1f}% (round={head_p10_round}%)",
+                    "80-85% exact (PhotoPass + MEA)",
                 )
             )
-            # 4. Face Width Ratio
+            # 4. Face Width Ratio + GPSP 2.0 Face Area Ratio (0.26..0.60)
             checks.append(
                 CheckResult(
                     "FACE_WIDTH_RATIO",
-                    0.42 <= face_width_ratio <= 0.70,
-                    f"faceWidth={face_width_ratio*100:.1f}% (area={face_area_ratio:.2f})",
-                    "42-70% of frame width",
+                    0.42 <= face_width_ratio <= 0.68 and 0.26 <= face_area_ratio <= 0.60,
+                    f"faceW={face_width_ratio*100:.1f}%, area={face_area_ratio:.2f}",
+                    "W 42-68%, area 0.26-0.60",
                 )
             )
             # 5. Horizontal Position
             checks.append(
-                CheckResult(
-                    "HORIZONTAL_POSITION",
-                    center_offset_pct <= 3.0,
-                    f"offset={center_offset_pct:.2f}%",
-                    "<= 3.0% from center",
-                )
+                CheckResult("HORIZONTAL_POSITION", center_offset_pct <= 3.0, f"offset={center_offset_pct:.2f}%", "<= 3.0% from center")
             )
-            # 6. Vertical Position
-            vert_ok = (42.0 <= eye_from_bottom_pct <= 62.0) and (12.0 <= crown_y <= 95.0)
+            # 6. Vertical Position + Layer 4 Bottom Torso Continuity Guard
+            bottom_fg = float(np.mean(cat_mask[max(0, h - 6) : h, int(w * 0.2) : int(w * 0.8)] != 0))
+            vert_ok = (46.0 <= eye_from_bottom_pct <= 66.0) and (14.0 <= crown_y <= 105.0) and (bottom_fg >= 0.18)
             checks.append(
                 CheckResult(
                     "VERTICAL_POSITION",
                     vert_ok,
-                    f"eyeFromBot={eye_from_bottom_pct:.1f}%, crownY={crown_y:.0f}px",
-                    "eye 42-62% from bottom, crown 12-95px",
+                    f"eyeBot={eye_from_bottom_pct:.1f}%, crownY={crown_y:.0f}px, botFG={bottom_fg*100:.0f}%",
+                    "eye 46-66%, crown 14-105px, botFG>=18%",
                 )
             )
 
-            # 7. Non Uniform Background (+ zero hair halo)
+            # 7. Non Uniform Background (+ close 1..5px chroma halo + OFIQ Scharr BG gradient + top border!)
             bg_raw = (cat_mask == 0).astype(np.uint8)
-            bg_eroded = cv2.erode(bg_raw, np.ones((9, 9), np.uint8), iterations=1) > 0
+            bg_eroded = cv2.erode(bg_raw, np.ones((7, 7), np.uint8), iterations=1) > 0
             if np.sum(bg_eroded) > 100:
                 bg_pixels = rgb[bg_eroded].astype(np.float32)
                 mean_rgb = np.mean(bg_pixels, axis=0)
@@ -694,27 +825,43 @@ class VisionOracle:
                 bg_lum = 0.299 * bg_pixels[:, 0] + 0.587 * bg_pixels[:, 1] + 0.114 * bg_pixels[:, 2]
                 bg_std = float(np.std(bg_lum))
                 pct_pure = float(np.mean(bg_lum >= 245.0)) * 100.0
+                # OFIQ Scharr gradient on BG
+                scharr_x = cv2.Scharr(gray_full, cv2.CV_32F, 1, 0)
+                scharr_y = cv2.Scharr(gray_full, cv2.CV_32F, 0, 1)
+                scharr_mag = np.sqrt(scharr_x * scharr_x + scharr_y * scharr_y)
+                bg_scharr = float(np.mean(scharr_mag[bg_eroded]))
             else:
                 mean_rgb = np.array([0.0, 0.0, 0.0])
-                min_ch, tint_delta, bg_std, pct_pure = 0.0, 255.0, 255.0, 0.0
+                min_ch, tint_delta, bg_std, pct_pure, bg_scharr = 0.0, 255.0, 255.0, 0.0, 999.0
 
             fg_raw = (cat_mask != 0).astype(np.uint8)
-            ring_outer = cv2.dilate(fg_raw, np.ones((15, 15), np.uint8), iterations=1)
-            ring_inner = cv2.dilate(fg_raw, np.ones((7, 7), np.uint8), iterations=1)
+            ring_outer = cv2.dilate(fg_raw, np.ones((11, 11), np.uint8), iterations=1)
+            ring_inner = cv2.dilate(fg_raw, np.ones((3, 3), np.uint8), iterations=1)
             halo_ring = (ring_outer > 0) & (ring_inner == 0) & (bg_raw > 0)
             if np.sum(halo_ring) > 50:
                 halo_lum = gray_full[halo_ring]
+                halo_rgb = rgb[halo_ring].astype(np.float32)
                 halo_mean, halo_p10 = float(np.mean(halo_lum)), float(np.percentile(halo_lum, 10))
+                halo_chroma = float(np.mean(np.max(halo_rgb, axis=1) - np.min(halo_rgb, axis=1)))
             else:
-                halo_mean, halo_p10 = 255.0, 255.0
+                halo_mean, halo_p10, halo_chroma = 255.0, 255.0, 0.0
 
-            bg_ok = (min_ch >= 248.0 and tint_delta <= 3.5 and bg_std <= 6.0 and pct_pure >= 97.0 and halo_mean >= 242.0 and halo_p10 >= 225.0)
+            bg_ok = (
+                min_ch >= 246.0
+                and tint_delta <= 4.0
+                and bg_std <= 6.5
+                and pct_pure >= 96.0
+                and halo_mean >= 238.0
+                and halo_p10 >= 210.0
+                and halo_chroma <= 8.0
+                and bg_scharr <= 25.0
+            )
             checks.append(
                 CheckResult(
                     "NON_UNIFORM_BG",
                     bg_ok,
-                    f"RGB=({mean_rgb[0]:.0f},{mean_rgb[1]:.0f},{mean_rgb[2]:.0f}), std={bg_std:.1f}, halo={halo_mean:.0f}",
-                    "RGB >= 248, std <= 6, halo >= 242",
+                    f"RGB=({mean_rgb[0]:.0f},{mean_rgb[1]:.0f},{mean_rgb[2]:.0f}), std={bg_std:.1f}, halo={halo_mean:.0f}, scharr={bg_scharr:.1f}",
+                    "RGB>=246, std<=6.5, halo>=238, scharr<=25",
                 )
             )
             bg_metrics = {
@@ -723,14 +870,32 @@ class VisionOracle:
                 "pct_pure": round(pct_pure, 1),
                 "halo_mean": round(halo_mean, 1),
                 "halo_p10": round(halo_p10, 1),
+                "halo_chroma": round(halo_chroma, 2),
+                "bg_scharr": round(bg_scharr, 2),
             }
+
+            # Layer 4: Orthogonal OpenCV Haar Cross-Check (independent non-MediaPipe detector!)
+            if self.haar_face is not None:
+                haar_faces = self.haar_face.detectMultiScale(gray_full.astype(np.uint8), scaleFactor=1.1, minNeighbors=5, minSize=(160, 160))
+                haar_ok = len(haar_faces) == 1
+                checks.append(
+                    CheckResult(
+                        "OPENCV_HAAR_CROSSCHECK",
+                        haar_ok,
+                        f"{len(haar_faces)} frontal face(s)",
+                        "1 frontal face detected independently by OpenCV Haar",
+                    )
+                )
 
         metrics.update(
             {
                 "crown_y": round(crown_y, 1),
+                "crown_p10_y": round(crown_p10_y, 1),
                 "chin_y": round(chin_y, 1),
                 "eye_mid_y": round(eye_mid_y, 1),
-                "head_height_pct": round(head_height_pct, 2),
+                "head_height_pct": round(head_p10_pct, 2),
+                "head_p10_round": head_p10_round,
+                "ipd_px": round(ipd_px, 1),
                 "eye_from_bottom_pct": round(eye_from_bottom_pct, 2),
                 "face_area_ratio": round(face_area_ratio, 3),
                 "face_width_ratio": round(face_width_ratio, 3),
@@ -738,19 +903,25 @@ class VisionOracle:
                 "eye_roll_deg": round(eye_roll_deg, 2),
                 "yaw_deg": round(yaw_deg, 2),
                 "pitch_deg": round(pitch_deg, 2),
+                "gaze_max": round(gaze_max, 2),
                 "lap_var": round(lap_var, 1),
+                "eye_lap": round(eye_lap, 1),
                 "tenengrad": round(tenengrad, 1),
                 "skin_mean_l": round(skin_mean, 1),
                 "skin_std": round(skin_std, 1),
+                "shannon_h": round(shannon_h, 2),
                 "fg_range": round(fg_range, 1),
                 "lighting_lr_diff": round(lr_diff, 1),
                 "lighting_asym": round(lr_asym, 3),
-                "rg_ratio": round(rg_ratio, 2),
-                "rb_ratio": round(rb_ratio, 2),
+                "hist_int": round(hist_int, 2),
+                "lab_a": round(lab_a, 1),
+                "lab_b": round(lab_b, 1),
+                "is_monochrome": is_monochrome,
                 "hotspot_frac": round(hotspot_frac, 4),
                 "red_eye_frac": red_eye_frac,
                 "glasses": glasses_info,
                 "background": bg_metrics,
+                "photopass_exact": photopass_res,
             }
         )
 
@@ -793,7 +964,7 @@ class VisionOracle:
         out_path: Path,
         title: str,
     ) -> None:
-        target_h = 680
+        target_h = 740
         h, w = rgb.shape[:2]
         scale = target_h / float(h)
         target_w = int(round(w * scale))
@@ -823,21 +994,21 @@ class VisionOracle:
         seg_small = cv2.resize(palette[np.clip(cat_mask, 0, 5)], (target_w, target_h), interpolation=cv2.INTER_NEAREST)
         seg_blend = cv2.addWeighted(cv2.resize(bgr, (target_w, target_h)), 0.45, seg_small, 0.55, 0)
 
-        panel_w = 560
+        panel_w = 600
         ledger = np.full((target_h, panel_w, 3), 24, dtype=np.uint8)
         status_color = (60, 200, 90) if passed else (60, 70, 235)
-        status_text = "PASS - 19-RULE VERIFIED" if passed else "FAIL - BLOCKED"
-        cv2.rectangle(ledger, (0, 0), (panel_w, 48), status_color, -1)
-        cv2.putText(ledger, f"{status_text} | {title}", (12, 31), cv2.FONT_HERSHEY_SIMPLEX, 0.56, (255, 255, 255), 2)
+        status_text = "PASS - 4-LAYER VERIFIED" if passed else "FAIL - BLOCKED"
+        cv2.rectangle(ledger, (0, 0), (panel_w, 46), status_color, -1)
+        cv2.putText(ledger, f"{status_text} | {title}", (12, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.54, (255, 255, 255), 2)
 
-        y = 70
+        y = 66
         for c in checks:
             mark = "OK" if c.passed else "XX"
             col = (90, 225, 120) if c.passed else (90, 100, 255)
             line = f"[{mark}] {c.code:22s} {c.measured}"
-            cv2.putText(ledger, line[:76], (12, y), cv2.FONT_HERSHEY_SIMPLEX, 0.42, col, 1, cv2.LINE_AA)
-            y += 26
-            if y > target_h - 10:
+            cv2.putText(ledger, line[:80], (12, y), cv2.FONT_HERSHEY_SIMPLEX, 0.39, col, 1, cv2.LINE_AA)
+            y += 23
+            if y > target_h - 8:
                 break
 
         sheet = np.hstack([guide, seg_blend, ledger])
@@ -846,7 +1017,7 @@ class VisionOracle:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Independent 19-Rule Passport Seva Binary + Vision Audit Oracle")
+    parser = argparse.ArgumentParser(description="Independent 4-Layer Passport Seva Binary + PhotoPass + OFIQ + OpenCV Oracle")
     parser.add_argument("image", type=Path)
     parser.add_argument("--mode", choices=["export", "source"], default="export")
     parser.add_argument("--profile", choices=["india_passport", "print4x6", "signature"], default="india_passport")

@@ -1471,3 +1471,83 @@ input[type='range'].studio-slider {
   align-items: center;
   gap: 8px;
 }
+
+/* ==========================================================================
+   v3 Dual-Mode Switcher (Prepare & Auto-Fix vs Check As-Is) & Upload Diagnosis
+   ========================================================================== */
+.audit-mode-bar {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 10px 14px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.audit-mode-btn {
+  border: 1px solid var(--border-soft);
+  background: var(--bg-surface);
+  color: var(--ink-700);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  padding: 8px 10px;
+  border-radius: 9px;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.audit-mode-btn:hover {
+  border-color: var(--indigo-500);
+  color: var(--indigo-700);
+}
+
+.audit-mode-btn.active {
+  background: linear-gradient(135deg, var(--indigo-700), var(--indigo-900));
+  color: #ffffff;
+  border-color: transparent;
+  box-shadow: 0 6px 14px -6px rgba(30, 58, 138, 0.45);
+}
+
+.raw-diagnosis-box {
+  display: none;
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: rgba(254, 243, 199, 0.75);
+  border: 1px solid rgba(217, 119, 6, 0.35);
+  color: #78350f;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.raw-diagnosis-box.visible {
+  display: flex;
+}
+
+.btn-switch-prepare {
+  display: none;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 7px;
+  padding: 6px 10px;
+  font-size: 0.73rem;
+  font-weight: 800;
+  color: #ffffff;
+  background: linear-gradient(135deg, var(--saffron-500), #ea580c);
+  cursor: pointer;
+  transition: transform 140ms ease, opacity 140ms ease;
+}
+
+.btn-switch-prepare.visible {
+  display: inline-flex;
+  align-items: center;
+}
+
+.btn-switch-prepare:hover {
+  transform: translateY(-1px);
+  opacity: 0.94;
+}

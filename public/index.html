@@ -30,7 +30,7 @@
         </div>
         <div class="brand-text">
           <h1>SevaPass Studio</h1>
-          <span>Indian Passport Seva (GPSP 2.0) · All 19 Official Rules + Auto-Fix</span>
+          <span>Indian Passport Seva (GPSP 2.0) · 19 Rules + OFIQ + Check As-Is &amp; Auto-Fix</span>
         </div>
       </div>
 
@@ -97,7 +97,7 @@
               </div>
               <h2>Drop your portrait here</h2>
               <p>
-                Photos never leave your browser. Checks all <strong>19 official Passport Seva rules</strong>, auto-fixes 14 photographic issues, and verifies raw JPEG bytes before download.
+                Photos never leave your browser. Inspect your file <strong>As-Is (zero edits)</strong> or auto-prepare an exact <strong>630×810 (80–85% head)</strong> JPEG verified against all <strong>19 official Passport Seva + ISO/OFIQ rules</strong>.
               </p>
               <div class="drop-cta-row">
                 <button class="btn-primary-sm" type="button" id="btn-choose-file">Choose Photo</button>
@@ -105,9 +105,9 @@
               </div>
               <div class="spec-strip">
                 <span>630×810 exact</span>
-                <span>19 GPSP 2.0 rules</span>
-                <span>1-Click Auto-Fix</span>
-                <span>100–198 KB · 457 DPI</span>
+                <span>Check As-Is + Prepare</span>
+                <span>19 GPSP 2.0 + OFIQ rules</span>
+                <span>457 DPI · ≤250 KB</span>
               </div>
             </div>
 
@@ -273,9 +273,9 @@
 
               <div class="control-group">
                 <label class="control-label" for="slider-edge">
-                  Hair Edge Tightness <code id="edge-val">50%</code>
+                  Hair Edge Tightness <code id="edge-val">58%</code>
                 </label>
-                <input type="range" id="slider-edge" class="studio-slider" min="0" max="100" step="5" value="50" disabled />
+                <input type="range" id="slider-edge" class="studio-slider" min="0" max="100" step="2" value="58" disabled />
               </div>
 
               <div class="control-group full">
@@ -294,13 +294,36 @@
           </div>
         </section>
 
-        <!-- Right Stage: 19-Rule Compliance & Raw-Byte Forensic Audit -->
+        <!-- Right Stage: Dual-Mode (Prepare & Auto-Fix vs Check As-Is) 19-Rule Compliance Audit -->
         <section class="panel-card audit-panel" aria-label="19-rule Passport Seva audit report">
+          <div class="audit-mode-bar" role="group" aria-label="Verification workflow mode">
+            <button
+              type="button"
+              class="audit-mode-btn active"
+              id="studio-mode-prepare"
+              data-studio-mode="prepare"
+              data-testid="studio-mode-prepare"
+            >
+              Prepare &amp; Auto-Fix (630×810)
+            </button>
+            <button
+              type="button"
+              class="audit-mode-btn"
+              id="studio-mode-check"
+              data-studio-mode="check"
+              data-testid="studio-mode-check"
+            >
+              Check As-Is (No Edits)
+            </button>
+          </div>
+
           <div
             class="verdict-banner"
             id="audit-status"
             data-testid="audit-status"
             data-status="IDLE"
+            data-mode="prepare"
+            data-run-seq="0"
             data-failed-codes=""
             data-fixable-only="false"
           >
@@ -310,7 +333,7 @@
                 <div>
                   <h2 class="verdict-title" id="verdict-title">Upload a photo to verify</h2>
                   <p class="verdict-sub" id="verdict-sub">
-                    Audits all 19 official Passport Seva rules + 7 raw JPEG byte gates before unlocking download.
+                    Audits all 19 official Passport Seva + OFIQ rules and raw JPEG bytes before unlocking download.
                   </p>
                 </div>
               </div>
@@ -318,6 +341,19 @@
             </div>
 
             <div class="telemetry-pills" id="telemetry-pills"></div>
+
+            <!-- Transparent Original Upload Diagnosis (never hides issues found on raw uploaded file!) -->
+            <div class="raw-diagnosis-box" id="raw-diagnosis-box" data-testid="raw-diagnosis">
+              <span id="raw-diagnosis-text"></span>
+              <button
+                type="button"
+                class="btn-switch-prepare"
+                id="btn-switch-to-prepare"
+                data-testid="btn-switch-to-prepare"
+              >
+                Fix &amp; Prepare 630×810 →
+              </button>
+            </div>
 
             <!-- 1-Click Auto-Fix Action Bar (appears whenever any fixable rule fails!) -->
             <div class="autofix-bar" id="autofix-bar">
@@ -342,13 +378,13 @@
           <!-- Detailed 19 Official Passport Seva Rules + Raw-Byte Audit -->
           <div class="checklist-body">
             <div class="check-section-title">
-              <span>19 Official Passport Seva (GPSP 2.0) Rules</span>
+              <span id="bio-section-title">19 Official Passport Seva (GPSP 2.0) Rules</span>
               <span id="bio-count">—</span>
             </div>
             <div class="check-list" id="biometric-checklist"></div>
 
             <div class="check-section-title">
-              <span>Post-Export Raw-Byte JPEG Forensic Audit</span>
+              <span id="bin-section-title">Post-Export Raw-Byte JPEG Forensic Audit</span>
               <span id="bin-count">—</span>
             </div>
             <div class="check-list" id="binary-checklist"></div>

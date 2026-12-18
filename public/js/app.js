@@ -1,7 +1,10 @@
 /**
- * SevaPass Studio v2 UI Controller
- * Wires all 19 official Passport Seva rules, 1-click Auto-Fix All, per-rule inline Fix buttons,
- * tabbed Studio Adjustment sliders, and strict fail-closed download gating.
+ * SevaPass Studio v3 UI Controller
+ * Wires:
+ *  - Dual modes: Prepare & Auto-Fix (630x810) vs Check As-Is (zero edits, mirrors photopass.ai/check + 19 rules + OFIQ)
+ *  - Transparent Original Upload Diagnosis banner (never hides issues found on the uploaded file!)
+ *  - Monotonic runSeq & concurrency guard (zero stale verdicts or overlapping WASM runs)
+ *  - 1-click Auto-Fix All, per-rule inline Fix buttons, tabbed Studio Sliders, and strict fail-closed downloads
  */
 
 import {
@@ -16,7 +19,12 @@ import { sanitizeFilename } from './jpeg-forensic.js';
 const engine = new PassportStudioEngine();
 
 const state = {
+  studioMode: 'prepare', // 'prepare' | 'check'
   sourceCanvas: null,
+  rawBytes: null,
+  origWidth: 0,
+  origHeight: 0,
+  origFilename: 'passport_photo.jpg',
   lastResult: null,
   printSheetResult: null,
   viewMode: 'digital',
@@ -24,6 +32,8 @@ const state = {
   sigFile: null,
   sigResult: null,
   busy: false,
+  runSeq: 0,
+  pendingRunLabel: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -46,6 +56,15 @@ const els = {
   processingLabel: $('processing-label'),
   captionDims: $('caption-dims'),
   captionLatency: $('caption-latency'),
+
+  // Mode buttons & Raw Diagnosis
+  btnModePrepare: $('studio-mode-prepare'),
+  btnModeCheck: $('studio-mode-check'),
+  rawDiagBox: $('raw-diagnosis-box'),
+  rawDiagText: $('raw-diagnosis-text'),
+  btnSwitchPrepare: $('btn-switch-to-prepare'),
+  bioSectionTitle: $('bio-section-title'),
+  binSectionTitle: $('bin-section-title'),
 
   // Adjustments
   toggleCleanBg: $('toggle-clean-bg'),
@@ -111,6 +130,7 @@ const els = {
 
 const viewButtons = Array.from(document.querySelectorAll('.view-pill'));
 const allAdjustmentControls = [
+  els.toggleCleanBg,
   els.sliderRotate,
   els.sliderZoom,
   els.sliderNudgeX,
@@ -174,7 +194,7 @@ function syncSlidersFromState() {
   els.toggleRedEye.checked = Boolean(a.fixRedEyes);
 }
 
-function setProcessing(active, label = 'Auditing all 19 Passport Seva rules & JPEG bytes...') {
+function setProcessing(active, label = 'Auditing all 19 Passport Seva + OFIQ rules & JPEG bytes...') {
   state.busy = active;
   els.processingLabel.textContent = label;
   els.processingScrim.classList.toggle('active', active);
@@ -216,8 +236,13 @@ function renderCheckList(container, checks, allowInlineFix = false) {
   }
 }
 
-function updateGuidesOverlay(guides) {
+function updateGuidesOverlay(guides, canvasW, canvasH) {
   if (!guides) return;
+  const sx = TARGET_W / Math.max(1, canvasW);
+  const sy = TARGET_H / Math.max(1, canvasH);
+  const cy = guides.crownY * sy;
+  const ey = guides.eyeY * sy;
+  const chy = guides.chinY * sy;
   const setLine = (id, y) => {
     const el = $(id);
     if (el) { el.setAttribute('y1', String(Math.round(y))); el.setAttribute('y2', String(Math.round(y))); }
@@ -226,17 +251,18 @@ function updateGuidesOverlay(guides) {
     const el = $(id);
     if (el) { el.setAttribute('y', String(Math.max(18, Math.round(y - 7)))); el.textContent = text; }
   };
-  setLine('guide-crown', guides.crownY);
-  setLine('guide-eye', guides.eyeY);
-  setLine('guide-chin', guides.chinY);
-  setLbl('guide-crown-lbl', guides.crownY, `CROWN ${Math.round(guides.crownY)}px`);
-  setLbl('guide-eye-lbl', guides.eyeY, `EYES ${Math.round(guides.eyeY)}px`);
-  setLbl('guide-chin-lbl', guides.chinY, `CHIN ${Math.round(guides.chinY)}px`);
+  setLine('guide-crown', cy);
+  setLine('guide-eye', ey);
+  setLine('guide-chin', chy);
+  setLbl('guide-crown-lbl', cy, `CROWN ${Math.round(guides.crownY)}px`);
+  setLbl('guide-eye-lbl', ey, `EYES ${Math.round(guides.eyeY)}px`);
+  setLbl('guide-chin-lbl', chy, `CHIN ${Math.round(guides.chinY)}px`);
   const zone = $('guide-zone-rect');
   if (zone) {
-    zone.setAttribute('y', String(Math.round(guides.crownY)));
-    zone.setAttribute('height', String(Math.max(10, Math.round(guides.chinY - guides.crownY))));
+    zone.setAttribute('y', String(Math.round(cy)));
+    zone.setAttribute('height', String(Math.max(10, Math.round(chy - cy))));
   }
+  void sx;
 }
 
 async function applyViewMode(mode) {
@@ -245,10 +271,11 @@ async function applyViewMode(mode) {
   const res = state.lastResult;
   if (!res || !res.finalCanvas) return;
 
-  const isPrint = mode === 'print';
+  const isCheck = res.mode === 'check';
+  const isPrint = !isCheck && mode === 'print';
   els.photoFrame.classList.toggle('print-mode', isPrint);
   els.guidesOverlay.classList.toggle('visible', mode === 'guides');
-  els.splitLayer.classList.toggle('visible', mode === 'split');
+  els.splitLayer.classList.toggle('visible', !isCheck && mode === 'split');
 
   const pctx = els.previewCanvas.getContext('2d');
   if (isPrint) {
@@ -259,6 +286,11 @@ async function applyViewMode(mode) {
     els.previewCanvas.height = state.printSheetResult.canvas.height;
     pctx.drawImage(state.printSheetResult.canvas, 0, 0);
     els.captionDims.textContent = `1800 × 1200 px · 4×6 in @ 300 DPI (${state.printSheetResult.encoded.forensic.kb.toFixed(0)} KB)`;
+  } else if (isCheck) {
+    els.previewCanvas.width = res.finalCanvas.width;
+    els.previewCanvas.height = res.finalCanvas.height;
+    pctx.drawImage(res.finalCanvas, 0, 0);
+    els.captionDims.textContent = `UNMODIFIED UPLOAD · ${state.origWidth} × ${state.origHeight} px`;
   } else {
     els.previewCanvas.width = TARGET_W;
     els.previewCanvas.height = TARGET_H;
@@ -269,27 +301,38 @@ async function applyViewMode(mode) {
       els.beforeCanvas.height = TARGET_H;
       bctx.drawImage(res.rawCropCanvas, 0, 0);
     }
-    els.captionDims.textContent = `630 × 810 px · 35×45 mm @ 457 DPI`;
+    els.captionDims.textContent = `PREPARED OUTPUT · 630 × 810 px · 35×45 mm @ 457 DPI`;
   }
 }
 
 async function renderResult(res, elapsedSec) {
   state.lastResult = res;
   state.printSheetResult = null;
+  state.runSeq += 1;
   syncSlidersFromState();
 
+  const isCheck = res.mode === 'check';
   const hasPreview = Boolean(res.finalCanvas);
   els.dropzone.style.display = hasPreview ? 'none' : 'block';
   els.previewWrap.classList.toggle('visible', hasPreview);
 
   for (const btn of viewButtons) {
-    btn.disabled = !hasPreview || (btn.dataset.view === 'print' && !res.passed);
+    if (isCheck) {
+      btn.disabled = !hasPreview || (btn.dataset.view !== 'digital' && btn.dataset.view !== 'guides');
+    } else {
+      btn.disabled = !hasPreview || (btn.dataset.view === 'print' && !res.passed);
+    }
   }
-  for (const ctrl of allAdjustmentControls) ctrl.disabled = !hasPreview;
+  for (const ctrl of allAdjustmentControls) ctrl.disabled = !hasPreview || isCheck;
 
   if (hasPreview) {
-    updateGuidesOverlay(res.guides);
-    await applyViewMode(state.viewMode === 'print' && !res.passed ? 'digital' : state.viewMode);
+    updateGuidesOverlay(res.guides, res.finalCanvas.width, res.finalCanvas.height);
+    const desiredView = isCheck && (state.viewMode === 'split' || state.viewMode === 'print')
+      ? 'digital'
+      : state.viewMode === 'print' && !res.passed
+      ? 'digital'
+      : state.viewMode;
+    await applyViewMode(desiredView);
     els.captionLatency.textContent = `Verified in ${elapsedSec.toFixed(2)}s`;
   }
 
@@ -297,9 +340,18 @@ async function renderResult(res, elapsedSec) {
   const unfixableCount = res.unfixableFailedCodes?.length || 0;
   const fixableOnly = !res.passed && fixableCount > 0 && unfixableCount === 0;
 
+  els.auditStatus.dataset.mode = res.mode;
   els.auditStatus.dataset.status = res.status;
   els.auditStatus.dataset.failedCodes = res.failedCodes.join(',');
   els.auditStatus.dataset.fixableOnly = String(fixableOnly);
+  els.auditStatus.dataset.runSeq = String(state.runSeq);
+
+  els.bioSectionTitle.textContent = isCheck
+    ? '19 Official Rules — Original Upload As-Is (Zero Edits)'
+    : '19 Official Rules — Final Exported 630×810 JPEG';
+  els.binSectionTitle.textContent = isCheck
+    ? 'Original Uploaded File Raw-Byte Audit'
+    : 'Post-Export Raw-Byte JPEG Forensic Audit';
 
   const rulePass = res.ruleChecks.filter((c) => c.passed).length;
   const binPass = res.binaryChecks.filter((c) => c.passed).length;
@@ -307,13 +359,37 @@ async function renderResult(res, elapsedSec) {
   els.bioCount.textContent = `${rulePass}/${res.ruleChecks.length}`;
   els.binCount.textContent = res.binaryChecks.length ? `${binPass}/${res.binaryChecks.length}` : 'Blocked pre-export';
 
-  renderCheckList(els.biometricList, res.ruleChecks, true);
+  renderCheckList(els.biometricList, res.ruleChecks, !isCheck);
   renderCheckList(els.binaryList, res.binaryChecks, false);
+
+  // Transparent Stage 0 Raw Upload Diagnosis Callout
+  if (isCheck) {
+    if (!res.passed) {
+      els.rawDiagText.innerHTML = `<strong>As-Is Audit:</strong> Your uploaded file failed <strong>${res.failedCodes.length} check${res.failedCodes.length === 1 ? '' : 's'}</strong> and would be rejected if uploaded directly.`;
+      els.btnSwitchPrepare.classList.toggle('visible', unfixableCount === 0);
+      els.rawDiagBox.classList.add('visible');
+    } else {
+      els.rawDiagBox.classList.remove('visible');
+      els.btnSwitchPrepare.classList.remove('visible');
+    }
+  } else if (res.rawDiagnosis?.rawIssues?.length) {
+    const issueStr = res.rawDiagnosis.rawIssues.join(' · ');
+    els.rawDiagText.innerHTML = `<strong>Original upload had ${res.rawDiagnosis.rawIssues.length} issue${res.rawDiagnosis.rawIssues.length === 1 ? '' : 's'}:</strong> ${issueStr}. ${res.passed ? '<strong>Auto-fixed in the 630×810 output below</strong> — download &amp; upload the new file (not your original).' : 'See remaining items below.'}`;
+    els.btnSwitchPrepare.classList.remove('visible');
+    els.rawDiagBox.classList.add('visible');
+  } else {
+    els.rawDiagBox.classList.remove('visible');
+    els.btnSwitchPrepare.classList.remove('visible');
+  }
 
   if (res.passed) {
     els.verdictIcon.textContent = '✓';
-    els.verdictTitle.textContent = 'Verified Ready for Passport Seva';
-    els.verdictSub.textContent = 'All 19 official Passport Seva rules and raw JPEG byte gates passed.';
+    els.verdictTitle.textContent = isCheck
+      ? 'Original Upload Passed All Checks As-Is'
+      : 'Verified Ready for Passport Seva';
+    els.verdictSub.textContent = isCheck
+      ? 'Your uploaded file already passes all 19 Passport Seva + OFIQ rules and raw JPEG byte gates with zero edits.'
+      : 'All 19 official Passport Seva + OFIQ rules and post-export raw JPEG byte gates passed.';
     els.autofixBar.classList.remove('visible');
     els.btnAutofixAll.disabled = true;
     els.retakeBox.classList.remove('visible');
@@ -323,26 +399,42 @@ async function renderResult(res, elapsedSec) {
     els.telemetryPills.innerHTML = `
       <span class="t-pill">${m.width}×${m.height} px</span>
       <span class="t-pill">${m.kb.toFixed(1)} KB</span>
-      <span class="t-pill">${m.dpi} DPI</span>
+      <span class="t-pill">${m.dpi || 457} DPI</span>
       <span class="t-pill">SOF0 Baseline</span>
-      <span class="t-pill">Head ${m.headHeightPct}%</span>
+      <span class="t-pill">Head ${m.headPctRounded ?? Math.round(m.headHeightPct)}%</span>
       <span class="t-pill">Roll ${m.eyeRollDeg >= 0 ? '+' : ''}${m.eyeRollDeg}°</span>
     `;
 
-    els.btnDownloadDigital.disabled = false;
-    els.btnDownloadPrint.disabled = false;
-    const hash = await shortSha256(res.exportResult.bytes);
-    els.shaPill.textContent = hash ? `SHA-256: ${hash}…` : '';
+    if (isCheck) {
+      els.btnDownloadDigital.disabled = true;
+      els.btnDownloadPrint.disabled = true;
+      els.shaPill.textContent = 'Original file verified as-is';
+    } else {
+      els.btnDownloadDigital.disabled = false;
+      els.btnDownloadPrint.disabled = false;
+      const hash = await shortSha256(res.exportResult.bytes);
+      els.shaPill.textContent = hash ? `SHA-256: ${hash}…` : '';
+    }
   } else {
     els.telemetryPills.innerHTML = '';
     els.shaPill.textContent = '';
     els.btnDownloadDigital.disabled = true;
     els.btnDownloadPrint.disabled = true;
 
-    if (fixableOnly) {
+    if (isCheck) {
+      els.verdictIcon.textContent = '✕';
+      els.verdictTitle.textContent = `Original Upload Failed (${res.failedCodes.length} Issue${res.failedCodes.length === 1 ? '' : 's'})`;
+      els.verdictSub.textContent =
+        unfixableCount === 0
+          ? 'Do not upload this file as-is. Switch to "Prepare & Auto-Fix (630×810)" to fix framing/size/lighting automatically.'
+          : `${unfixableCount} unfixable biometric issue${unfixableCount === 1 ? '' : 's'} detected. A fresh photo is required.`;
+      els.autofixBar.classList.remove('visible');
+      els.btnAutofixAll.disabled = true;
+      els.retakeHeading.textContent = 'Issues Found on Uploaded File (Unmodified)';
+    } else if (fixableOnly) {
       els.verdictIcon.textContent = '⚡';
       els.verdictTitle.textContent = `${fixableCount} Fixable Issue${fixableCount === 1 ? '' : 's'} Found`;
-      els.verdictSub.textContent = 'Click Auto-Fix All below (or tweak sliders) and SevaPass will re-verify all 19 rules live.';
+      els.verdictSub.textContent = 'Click Auto-Fix All below (or tweak sliders) and SevaPass will re-verify all 19 rules on the final JPEG.';
       els.autofixLabel.textContent = `${fixableCount} photographic adjustment${fixableCount === 1 ? '' : 's'} can be fixed automatically`;
       els.btnAutofixAll.textContent = `✨ Auto-Fix All (${fixableCount})`;
       els.autofixBar.classList.add('visible');
@@ -366,17 +458,26 @@ async function renderResult(res, elapsedSec) {
 
     els.retakeList.innerHTML = '';
     for (const code of res.failedCodes) {
-      const meta = RULE_META[code] || { name: code.replace(/_/g, ' '), fixable: false, fix: 'Adjust or retake photo.' };
+      const ruleObj = res.ruleChecks.find((r) => r.code === code);
+      const binObj = res.binaryChecks.find((b) => b.code === code);
+      const meta = RULE_META[code] || {
+        name: binObj?.label || code.replace(/_/g, ' '),
+        fixable: false,
+        fix: binObj ? `Measured ${binObj.measured}; expected ${binObj.expected}.` : 'Adjust or retake photo.',
+      };
+      const isItemFixable = !isCheck && Boolean(ruleObj ? ruleObj.fixable : meta.fixable);
       const item = document.createElement('div');
-      item.className = `retake-item ${meta.fixable ? 'fixable' : ''}`;
+      item.className = `retake-item ${isItemFixable ? 'fixable' : ''}`;
       item.innerHTML = `
         <div>
           <strong>${meta.name}</strong>
-          <span>${meta.fix}</span>
+          <span>${ruleObj ? `${ruleObj.measured} — ` : ''}${meta.fix}</span>
         </div>
         ${
-          meta.fixable
+          isItemFixable
             ? `<button class="btn-inline-fix" type="button" data-fix-code="${code}">Fix</button>`
+            : isCheck
+            ? `<span class="tag-retake">${ruleObj?.fixable ? 'Fix in Prepare' : 'Retake Required'}</span>`
             : `<span class="tag-retake">Retake Required</span>`
         }
       `;
@@ -387,22 +488,46 @@ async function renderResult(res, elapsedSec) {
 }
 
 async function runPipeline(label) {
-  if (!state.sourceCanvas || !engine.ready) return;
+  if (!state.sourceCanvas || !engine.ready) return null;
+  if (state.busy) {
+    state.pendingRunLabel = label || 'Re-verifying updated adjustments...';
+    return null;
+  }
   const t0 = performance.now();
-  setProcessing(true, label);
+  const modeLabel =
+    label ||
+    (state.studioMode === 'check'
+      ? 'Checking original upload As-Is (zero edits)...'
+      : 'Preparing 630×810 & auditing all 19 Passport Seva + OFIQ rules...');
+  setProcessing(true, modeLabel);
   try {
     await new Promise((r) => requestAnimationFrame(r));
-    const res = await engine.processPhoto(state.sourceCanvas, {
-      ...state.adj,
-      filename: sanitizeFilename(els.filenameInput.value),
-    });
+    const res =
+      state.studioMode === 'check'
+        ? await engine.auditUploadedAsIs(
+            state.sourceCanvas,
+            state.rawBytes,
+            state.origFilename,
+            state.origWidth,
+            state.origHeight
+          )
+        : await engine.processPhoto(state.sourceCanvas, {
+            ...state.adj,
+            filename: sanitizeFilename(els.filenameInput.value),
+            rawBytes: state.rawBytes,
+            origFilename: state.origFilename,
+            origWidth: state.origWidth,
+            origHeight: state.origHeight,
+          });
     const elapsed = (performance.now() - t0) / 1000;
     await renderResult(res, elapsed);
     return res;
   } catch (err) {
     console.error('Pipeline error:', err);
+    state.runSeq += 1;
     els.auditStatus.dataset.status = 'FAIL';
     els.auditStatus.dataset.failedCodes = 'PROCESSING_ERROR';
+    els.auditStatus.dataset.runSeq = String(state.runSeq);
     els.verdictIcon.textContent = '!';
     els.verdictTitle.textContent = 'Could not process image';
     els.verdictSub.textContent = err?.message || 'Please try a standard JPEG or PNG portrait.';
@@ -411,30 +536,43 @@ async function runPipeline(label) {
     return null;
   } finally {
     setProcessing(false);
+    if (state.pendingRunLabel) {
+      const nextLabel = state.pendingRunLabel;
+      state.pendingRunLabel = null;
+      runPipeline(nextLabel);
+    }
   }
 }
 
-/**
- * Deterministic Auto-Fix runner (up to 2 quick convergence passes so multi-defect photos
- * like tilt + dim + warm cast converge dead-center to 19/19 PASS in a single click).
- */
 async function runAutoFix(targetCode = null) {
-  if (!state.sourceCanvas || !state.lastResult || state.busy) return;
+  if (!state.sourceCanvas || !state.lastResult || state.busy || state.studioMode !== 'prepare') return;
   const t0 = performance.now();
-  setProcessing(true, targetCode ? `Applying fix for ${RULE_META[targetCode]?.name || targetCode}...` : 'Running deterministic Auto-Fix & re-verifying all 19 rules...');
+  setProcessing(
+    true,
+    targetCode
+      ? `Applying fix for ${RULE_META[targetCode]?.name || targetCode}...`
+      : 'Running deterministic Auto-Fix & re-verifying final 630×810 JPEG...'
+  );
   try {
     await new Promise((r) => requestAnimationFrame(r));
     const maxPasses = targetCode ? 1 : 2;
     let res = state.lastResult;
     for (let pass = 0; pass < maxPasses; pass++) {
       const fixableLeft = targetCode
-        ? (res.failedCodes.includes(targetCode) ? [targetCode] : [])
-        : (res.fixableFailedCodes || []);
+        ? res.failedCodes.includes(targetCode) ? [targetCode] : []
+        : res.fixableFailedCodes || [];
       if (!fixableLeft.length) break;
-      state.adj = engine.computeAutoFix(res, state.adj, targetCode);
+      const prevJson = JSON.stringify(state.adj);
+      const nextAdj = engine.computeAutoFix(res, state.adj, targetCode);
+      if (JSON.stringify(nextAdj) === prevJson) break; // prevent infinite no-op loop
+      state.adj = nextAdj;
       res = await engine.processPhoto(state.sourceCanvas, {
         ...state.adj,
         filename: sanitizeFilename(els.filenameInput.value),
+        rawBytes: state.rawBytes,
+        origFilename: state.origFilename,
+        origWidth: state.origWidth,
+        origHeight: state.origHeight,
       });
       if (res.passed) break;
     }
@@ -442,8 +580,25 @@ async function runAutoFix(targetCode = null) {
     await renderResult(res, elapsed);
   } catch (err) {
     console.error('Auto-Fix error:', err);
+    state.runSeq += 1;
+    els.auditStatus.dataset.status = 'FAIL';
+    els.auditStatus.dataset.failedCodes = 'AUTOFIX_ERROR';
+    els.auditStatus.dataset.runSeq = String(state.runSeq);
+    els.verdictTitle.textContent = 'Auto-Fix failed';
+    els.verdictSub.textContent = err?.message || 'Unexpected adjustment error.';
   } finally {
     setProcessing(false);
+  }
+}
+
+function setStudioMode(mode) {
+  if (mode !== 'prepare' && mode !== 'check') return;
+  state.studioMode = mode;
+  els.btnModePrepare.classList.toggle('active', mode === 'prepare');
+  els.btnModeCheck.classList.toggle('active', mode === 'check');
+  els.auditStatus.dataset.mode = mode;
+  if (state.sourceCanvas) {
+    runPipeline();
   }
 }
 
@@ -452,18 +607,25 @@ async function handlePhotoFile(file) {
   if (!engine.ready) {
     await engine.init((msg) => { els.engineText.textContent = msg; });
   }
-  setProcessing(true, 'Decoding upright pixels (honoring EXIF orientation)...');
+  setProcessing(true, 'Decoding upright pixels & reading raw file bytes...');
   try {
-    const { canvas } = await engine.decodeUprightCanvas(file);
-    state.sourceCanvas = canvas;
+    const decoded = await engine.decodeUploadedFile(file);
+    state.sourceCanvas = decoded.canvas;
+    state.rawBytes = decoded.rawBytes;
+    state.origWidth = decoded.origWidth;
+    state.origHeight = decoded.origHeight;
+    state.origFilename = decoded.origFilename;
     state.adj = { ...DEFAULT_ADJUSTMENTS };
     syncSlidersFromState();
+    setProcessing(false);
     await runPipeline();
   } catch (err) {
     console.error('Image decode error:', err);
+    state.runSeq += 1;
     setProcessing(false);
     els.auditStatus.dataset.status = 'FAIL';
     els.auditStatus.dataset.failedCodes = 'DECODE_ERROR';
+    els.auditStatus.dataset.runSeq = String(state.runSeq);
     els.verdictTitle.textContent = 'Unsupported or unreadable file';
     els.verdictSub.textContent = 'Please upload a valid JPEG, PNG, or WebP photograph.';
   }
@@ -472,6 +634,11 @@ async function handlePhotoFile(file) {
 // ==========================================================================
 // Event Bindings
 // ==========================================================================
+
+// Studio Verification Mode Switcher (Prepare vs Check As-Is)
+els.btnModePrepare.addEventListener('click', () => setStudioMode('prepare'));
+els.btnModeCheck.addEventListener('click', () => setStudioMode('check'));
+els.btnSwitchPrepare.addEventListener('click', () => setStudioMode('prepare'));
 
 // Top Mode Tabs
 document.querySelectorAll('.mode-tab').forEach((tab) => {
@@ -610,6 +777,7 @@ els.btnResetAll.addEventListener('click', () => {
 
 els.filenameInput.addEventListener('input', () => {
   els.filenamePreview.textContent = sanitizeFilename(els.filenameInput.value);
+  state.printSheetResult = null; // invalidate cached print sheet filename
 });
 
 // Strict Fail-Closed Downloads

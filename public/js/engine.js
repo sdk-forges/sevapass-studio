@@ -1,13 +1,15 @@
 /**
- * SevaPass Studio v2 — 100% Client-Side 19-Rule Passport Seva (GPSP 2.0) Engine
+ * SevaPass Studio v3 — 100% Client-Side Dual-Stage Passport Seva (GPSP 2.0) Engine
  *
- * Implements 1-to-1 verification against all 19 official India Passport Seva rules,
- * deterministic photographic Auto-Fix + manual adjustments for all 14 fixable rules
- * (zero generative AI), and closed-loop post-export raw-byte JPEG verification.
+ * Implements:
+ *  - Stage 0 Raw Upload Audit ("Check As-Is" — inspects exact uploaded bytes & pixels untouched)
+ *  - Stage 1 Studio Prepare & Deterministic Auto-Fix (non-generative photographic adjustments)
+ *  - Full 19-Rule Official Passport Seva + PhotoPass.ai Exact + ISO/IEC 29794-5 (OFIQ) Re-Audit
+ *    on the FINAL compressed 630x810 JPEG blob (closed-loop zero-blind-spot verification)
  */
 
 import { FilesetResolver, FaceLandmarker, ImageSegmenter } from '/vendor/mediapipe/vision_bundle.mjs';
-import { encodeVerifiedJpeg } from './jpeg-forensic.js';
+import { encodeVerifiedJpeg, auditRawUploadedBytes } from './jpeg-forensic.js';
 
 export const TARGET_W = 630;
 export const TARGET_H = 810;
@@ -17,7 +19,7 @@ export const PRINT_H = 1200;
 
 export const DEFAULT_ADJUSTMENTS = {
   cleanBackground: true,
-  edgeTightness: 50,      // 0..100 (maps background cutoff smoothly)
+  edgeTightness: 58,      // 0..100 (maps background cutoff smoothly)
   rotateDeg: 0,           // -14..+14 degrees
   zoomAdjust: 1.0,        // 0.85..1.15
   nudgeX: 0.0,            // -0.08..+0.08
@@ -27,11 +29,11 @@ export const DEFAULT_ADJUSTMENTS = {
   contrast: 0,            // -30..+60 (dynamic range stretch)
   warmth: 0,              // -50..+50 (manual temperature)
   wbGains: null,          // optional deterministic [rGain, gGain, bGain] from Auto White-Balance
-  highlightRecovery: 0,   // 0..100 (tames specular hot spots on face)
-  fixRedEyes: false,      // boolean (neutralizes red pupils inside iris landmarks)
+  highlightRecovery: 0,   // 0..100 (tames specular hot spots on skin, eyes strictly excluded)
+  fixRedEyes: false,      // boolean (neutralizes red pupils inside iris circles)
 };
 
-export const FIXABLE_CODES = new Set([
+export const BASE_FIXABLE_CODES = new Set([
   'TILTED_FACE',
   'BAD_EXPOSURE',
   'BAD_LIGHTING',
@@ -51,92 +53,92 @@ export const RULE_META = {
   MIN_RESOLUTION: {
     name: 'Minimum Resolution',
     fixable: false,
-    fix: 'Use an original full-resolution camera photo (not a tiny thumbnail). Output is locked to 630×810 color JPEG ≤250 KB.',
+    fix: 'Use an original full-resolution camera photo (not a tiny thumbnail). Output is locked to 630×810 color baseline JPEG ≤250 KB.',
   },
   IMAGE_RATIO: {
     name: 'Image Ratio',
     fixable: true,
-    fix: 'Auto-reframe converts any 1:1, 4:3, or 16:9 image to exact 7:9 (630×810) without stretching.',
+    fix: 'Prepare mode auto-reframes any 1:1, 4:3, or 16:9 image to exact 7:9 (630×810) without stretching.',
   },
   FACE_LENGTH_RATIO: {
     name: 'Face Length Ratio',
     fixable: true,
-    fix: 'Click Auto-Fix or adjust Zoom so full head (top of hair to chin) fills 80–85% of frame height.',
+    fix: 'Click Auto-Fix or adjust Head Scale so full head (10th-percentile hair crown to chin) fills 80–85% of frame height.',
   },
   FACE_WIDTH_RATIO: {
     name: 'Face Width Ratio',
     fixable: true,
-    fix: 'Click Auto-Fix or zoom out slightly (or retake from 1.5 m away if taken too close).',
+    fix: 'Click Auto-Fix or adjust Zoom so face fills 42–68% width & 0.28–0.58 area ratio (retake from 1.5 m if camera was too close).',
   },
   HORIZONTAL_POSITION: {
     name: 'Horizontal Position',
     fixable: true,
-    fix: 'Click Auto-Fix or adjust Horizontal Pan to center your face in the frame.',
+    fix: 'Click Auto-Fix or adjust Horizontal Pan to center your eyes within ±3% of frame center.',
   },
   VERTICAL_POSITION: {
     name: 'Vertical Position',
     fixable: true,
-    fix: 'Click Auto-Fix or adjust Vertical Headroom so eyes and crown sit inside the biometric zone.',
+    fix: 'Click Auto-Fix or adjust Vertical Headroom so crown is never cut off and eyes sit inside the ICAO biometric band.',
   },
   NON_UNIFORM_BG: {
     name: 'Non Uniform Background',
     fixable: true,
-    fix: 'Enable Pure White Background (#FFFFFF) or raise Hair Edge Tightness to remove wall shadows/patterns.',
+    fix: 'Enable Studio Pure White Background (#FFFFFF) or raise Hair Edge Tightness to eliminate wall shadows, tint, and halos.',
   },
   TILTED_FACE: {
     name: 'Tilted Face',
     fixable: true,
-    fix: 'Click Fix (Auto-Level) or use the Rotate slider to level your eyes horizontally.',
+    fix: 'Click Fix (Auto-Level) or use the Rotate slider to level your eyes within ±3° (tilts >14° require a fresh photo).',
   },
   BAD_EXPOSURE: {
     name: 'Bad Exposure',
     fixable: true,
-    fix: 'Click Fix (Auto-Exposure) or adjust the Exposure slider for natural, balanced skin brightness.',
+    fix: 'Click Fix (Auto-Exposure) or adjust the Exposure slider for balanced, unclipped skin brightness.',
   },
   BAD_LIGHTING: {
     name: 'Bad Lighting',
     fixable: true,
-    fix: 'Click Fix (Balance Lighting) or adjust Side Shadow Fill to even out left and right cheek lighting.',
+    fix: 'Click Fix (Balance Lighting) or adjust Side Shadow Fill to even out left/right cheek illumination.',
   },
   LOW_DYNAMIC: {
     name: 'Low Dynamic',
     fixable: true,
-    fix: 'Click Fix (Auto-Contrast) or raise the Contrast slider to restore crisp tonal separation.',
+    fix: 'Click Fix (Auto-Contrast) or raise the Dynamic Contrast slider to restore crisp tonal depth.',
   },
   UNNATURAL_COLOR: {
     name: 'Unnatural Color',
     fixable: true,
-    fix: 'Click Fix (Auto White-Balance) or adjust Color Warmth to remove yellow/blue room light casts.',
+    fix: 'Click Fix (Auto White-Balance) or adjust Color Warmth to remove yellow/blue room casts (B&W photos require a color retake).',
   },
   HOT_SPOTS: {
     name: 'Hot Spots',
     fixable: true,
-    fix: 'Click Fix (Highlight Recovery) to soften forehead/cheek glare, or retake without flash.',
+    fix: 'Click Fix (Highlight Recovery) to tame forehead/cheek glare while keeping eyes untouched, or retake without flash.',
   },
   RED_EYES: {
     name: 'Red Eyes',
     fixable: true,
-    fix: 'Click Fix (Red-Eye Neutralizer) to clear flash red-eye inside pupils.',
+    fix: 'Click Fix (Red-Eye Neutralizer) to clear flash red-eye strictly inside detected pupils.',
   },
   MOUTH_OPEN: {
     name: 'Mouth Open',
     fixable: false,
-    fix: 'Retake Required: keep lips firmly closed with a relaxed neutral expression (no smiling or teeth).',
+    fix: 'Retake Required: keep lips firmly closed with a relaxed neutral expression (no smiling or visible teeth).',
   },
   EYE_CLOSED: {
     name: 'Eye Closed',
     fixable: false,
-    fix: 'Retake Required: keep both eyes fully open looking directly at the camera.',
+    fix: 'Retake Required: keep both eyes fully open and looking directly into the camera lens.',
   },
   NON_FRONTAL: {
     name: 'Non Frontal',
     fixable: false,
-    fix: 'Retake Required: face the camera squarely without turning your head or looking away.',
+    fix: 'Retake Required: face the camera squarely and look straight into the lens without turning your head or eyes.',
   },
   GLASSES_REFLECTION: {
     name: 'Glasses Reflection',
     fixable: false,
-    fix: 'Retake Required: remove all eyeglasses (including clear/anti-glare frames) per ICAO rules.',
+    fix: 'Retake Required: remove all eyeglasses and sunglasses (including thin/anti-glare frames) per ICAO/MEA rules.',
   },
   BLURRED: {
     name: 'Blurred',
@@ -186,6 +188,27 @@ function eyeAspectRatio(lms, w, h, left) {
   return horiz < 1e-6 ? 0 : (d(i2, i6) + d(i3, i5)) / (2 * horiz);
 }
 
+/**
+ * Convert sRGB (0..255) to CIE L*a*b* (D65) for OFIQ skin chromaticity assessment.
+ */
+function rgbToLab(R, G, B) {
+  const lin = (c) => {
+    const v = c / 255;
+    return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  const r = lin(R), g = lin(G), b = lin(B);
+  const x = (r * 0.4124564 + g * 0.3575761 + b * 0.1804375) / 0.95047;
+  const y = (r * 0.2126729 + g * 0.7151522 + b * 0.0721750) / 1.00000;
+  const z = (r * 0.0193339 + g * 0.1191920 + b * 0.9503041) / 1.08883;
+  const f = (t) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+  const fx = f(x), fy = f(y), fz = f(z);
+  return {
+    L: 116 * fy - 16,
+    a: 500 * (fx - fy),
+    b: 200 * (fy - fz),
+  };
+}
+
 function rgbToGrayFloat(rgba, w, h) {
   const gray = new Float32Array(w * h);
   for (let i = 0, p = 0; i < gray.length; i++, p += 4) {
@@ -224,6 +247,13 @@ function sobelYAbsRegion(gray, w, h, x0, y0, x1, y1) {
   return { data: out, rw, rh };
 }
 
+/**
+ * Multi-cue Eyeglasses & Sunglasses Detector:
+ *  - Lower rim Sobel-Y horizontal edge
+ *  - Nose bridge frame edge + dark drop
+ *  - Specular lens glare
+ *  - Dark/tinted sunglasses lens contrast detector (catches sunglasses with zero glare!)
+ */
 function detectGlasses(rgba, gray, w, h, lms) {
   const pt = (idx) => [lms[idx].x * w, lms[idx].y * h];
   const leOut = pt(33), leIn = pt(133), reIn = pt(362), reOut = pt(263);
@@ -233,19 +263,28 @@ function detectGlasses(rgba, gray, w, h, lms) {
     0.5 *
     (Math.hypot(reIn[0] - leIn[0], reIn[1] - leIn[1]) +
       Math.hypot(reOut[0] - leOut[0], reOut[1] - leOut[1]));
-  if (ipd < 10) return { bridgeGrad: 0, bridgeDarkDrop: 0, rimGrad: 0, glareRatio: 0, score: 0 };
+  if (ipd < 10) {
+    return { bridgeGrad: 0, bridgeDarkDrop: 0, rimGrad: 0, glareRatio: 0, darkLensScore: 0, score: 0 };
+  }
+
+  const patchMeanStd = (x0, y0, x1, y1) => {
+    let s = 0, sq = 0, c = 0;
+    for (let y = Math.max(0, y0); y < Math.min(h, y1); y++) {
+      const off = y * w;
+      for (let x = Math.max(0, x0); x < Math.min(w, x1); x++) {
+        const v = gray[off + x];
+        s += v; sq += v * v; c++;
+      }
+    }
+    if (!c) return { mean: 140, std: 20 };
+    const mean = s / c;
+    return { mean, std: Math.sqrt(Math.max(0, sq / c - mean * mean)) };
+  };
 
   const fx = Math.round(foreheadPt[0]);
   const fy = Math.round(foreheadPt[1] + ipd * 0.18);
   const fr = Math.max(4, Math.round(ipd * 0.12));
-  let fSum = 0, fCnt = 0;
-  for (let y = Math.max(0, fy - fr); y < Math.min(h, fy + fr); y++) {
-    for (let x = Math.max(0, fx - fr); x < Math.min(w, fx + fr); x++) {
-      fSum += gray[y * w + x];
-      fCnt++;
-    }
-  }
-  const foreheadMean = fCnt ? fSum / fCnt : 140;
+  const foreheadMean = patchMeanStd(fx - fr, fy - fr, fx + fr, fy + fr).mean;
 
   const bx0 = clamp(Math.floor(Math.min(leIn[0], reIn[0]) + ipd * 0.04), 0, w - 4);
   const bx1 = clamp(Math.ceil(Math.max(leIn[0], reIn[0]) - ipd * 0.04), bx0 + 4, w);
@@ -284,6 +323,7 @@ function detectGlasses(rgba, gray, w, h, lms) {
   const rimGrad = rimGrads.length ? rimGrads.reduce((a, b) => a + b, 0) / rimGrads.length : 0;
 
   let maxGlare = 0;
+  let darkLensCnt = 0;
   for (const [eOut, eIn, upIdx, loIdx] of [
     [leOut, leIn, 159, 145],
     [reIn, reOut, 386, 374],
@@ -305,6 +345,17 @@ function detectGlasses(rgba, gray, w, h, lms) {
       }
     }
     if (total > 0) maxGlare = Math.max(maxGlare, glareCnt / total);
+
+    // Dark sunglasses detector: inner eye box is abnormally dark & flat compared to forehead
+    const eyeStats = patchMeanStd(
+      Math.floor(Math.min(eOut[0], eIn[0])),
+      Math.floor(up[1] - ipd * 0.05),
+      Math.ceil(Math.max(eOut[0], eIn[0])),
+      Math.ceil(lo[1] + ipd * 0.05)
+    );
+    if (foreheadMean > 70 && eyeStats.mean < foreheadMean * 0.44 && eyeStats.mean < 58 && eyeStats.std < 28) {
+      darkLensCnt++;
+    }
   }
 
   let score = 0;
@@ -312,19 +363,27 @@ function detectGlasses(rgba, gray, w, h, lms) {
   if (rimGrad > 55 && bridgeGrad > 68) score += 0.55;
   if (bridgeGrad > 95 && bridgeDarkDrop > 45) score += 0.45;
   if (maxGlare > 0.018) score += 0.35;
+  if (darkLensCnt >= 2) score += 0.75;
 
   return {
     bridgeGrad: Number(bridgeGrad.toFixed(1)),
     bridgeDarkDrop: Number(bridgeDarkDrop.toFixed(1)),
     rimGrad: Number(rimGrad.toFixed(1)),
     glareRatio: Number(maxGlare.toFixed(4)),
+    darkLensCnt,
     score: Number(Math.min(1, score).toFixed(3)),
   };
 }
 
-function detectRedEyes(rgba, w, h, lms, ipdPx) {
+/**
+ * Circular pupil red-eye detector normalized against local skin R/G ratio
+ * so warm tungsten lighting never falsely triggers red-eye.
+ */
+function detectRedEyes(rgba, w, h, lms, ipdPx, skinRgRatio = 1.25) {
   if (lms.length <= 473) return 0;
-  const r = Math.max(4, Math.round(ipdPx * 0.085));
+  const r = Math.max(3, Math.round(ipdPx * 0.058));
+  // Require red dominance well above any ambient warm color cast on the face
+  const castFactor = clamp(skinRgRatio / 1.25, 0.95, 1.45);
   let maxFrac = 0;
   for (const idx of [468, 473]) {
     const cx = Math.round(lms[idx].x * w);
@@ -334,10 +393,13 @@ function detectRedEyes(rgba, w, h, lms, ipdPx) {
     let redCnt = 0, total = 0;
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
+        if (Math.hypot(x - cx, y - cy) > r + 0.5) continue;
         const p = (y * w + x) * 4;
         const R = rgba[p], G = rgba[p + 1], B = rgba[p + 2];
         const gbAvg = 0.5 * (G + B);
-        if (R > 125 && R > 1.7 * (gbAvg + 1) && R - Math.max(G, B) > 45) redCnt++;
+        if (R > 125 && R > 1.72 * castFactor * (gbAvg + 1) && R - Math.max(G, B) > 48 * castFactor) {
+          redCnt++;
+        }
         total++;
       }
     }
@@ -347,12 +409,35 @@ function detectRedEyes(rgba, w, h, lms, ipdPx) {
 }
 
 /**
- * Contrast-normalized sharpness metric (separates real focus blur from low contrast/dimness).
+ * Check for monochrome / black-and-white / grayscale photos before any WB tinting.
  */
-function measureFaceSharpness(srcCanvas, fx0, fy0, fx1, fy1) {
+function detectMonochrome(rgba, catMask, w, h) {
+  const rbDiffs = [];
+  const rgDiffs = [];
+  const step = Math.max(1, Math.floor((w * h) / 16000));
+  for (let i = 0; i < w * h; i += step) {
+    if (catMask[i] === 0) continue;
+    const p = i * 4;
+    rbDiffs.push(Math.abs(rgba[p] - rgba[p + 2]));
+    rgDiffs.push(Math.abs(rgba[p] - rgba[p + 1]));
+  }
+  if (rbDiffs.length < 40) return { isMonochrome: false, p95RB: 30, p95RG: 20 };
+  const p95RB = percentile(rbDiffs, 95);
+  const p95RG = percentile(rgDiffs, 95);
+  return {
+    isMonochrome: p95RB < 11.0 && p95RG < 9.0,
+    p95RB: Number(p95RB.toFixed(1)),
+    p95RG: Number(p95RG.toFixed(1)),
+  };
+}
+
+/**
+ * Sharpness metric with CAPPED contrast-normalization gain (prevents flat noisy blur from inflating lapVar)
+ * and separate eye-band sharpness check.
+ */
+function measureRoiSharpness(srcCanvas, fx0, fy0, fx1, fy1, normW = 256) {
   const rw = Math.max(16, Math.round(fx1 - fx0));
   const rh = Math.max(16, Math.round(fy1 - fy0));
-  const normW = 256;
   const normH = Math.max(16, Math.round((rh * normW) / rw));
 
   const tmp = document.createElement('canvas');
@@ -365,7 +450,6 @@ function measureFaceSharpness(srcCanvas, fx0, fy0, fx1, fy1) {
   const { data } = ctx.getImageData(0, 0, normW, normH);
   const rawGray = rgbToGrayFloat(data, normW, normH);
 
-  // Normalize ROI contrast to std=42 so dim/hazy sharp photos are not falsely flagged as BLURRED
   let sum = 0, sqSum = 0;
   for (let i = 0; i < rawGray.length; i++) {
     sum += rawGray[i];
@@ -375,7 +459,8 @@ function measureFaceSharpness(srcCanvas, fx0, fy0, fx1, fy1) {
   const std = Math.sqrt(Math.max(0, sqSum / rawGray.length - mean * mean));
   const gray = new Float32Array(rawGray.length);
   if (std > 3.0) {
-    const k = 42.0 / std;
+    // Cap gain at 2.2x so sensor noise on blurry low-contrast photos cannot falsely pass
+    const k = clamp(42.0 / std, 0.7, 2.2);
     for (let i = 0; i < rawGray.length; i++) gray[i] = (rawGray[i] - mean) * k + 128.0;
   } else {
     gray.set(rawGray);
@@ -494,7 +579,53 @@ function morphBinary(mask, w, h, radius, dilate) {
 }
 
 /**
- * Rotate a canvas cleanly around its center without dark corner triangles.
+ * Compute BOTH topmost hair+face row (crownTopY) AND PhotoPass.ai's exact 10th-percentile
+ * top foreground y across [floor(faceMinX), ceil(faceMaxX)] (crownP10Y).
+ */
+function measureDualCrown(catMask, bgConfFull, w, h, faceMinX, faceMaxX, foreheadY, chinY) {
+  const faceW = Math.max(10, faceMaxX - faceMinX);
+  const bandX0 = clamp(Math.floor(faceMinX - faceW * 0.22), 0, w - 1);
+  const bandX1 = clamp(Math.ceil(faceMaxX + faceW * 0.22), bandX0 + 1, w);
+  const minRowPx = Math.max(6, Math.floor(faceW * 0.06));
+  const fallbackCrown = Math.max(0, foreheadY - (chinY - foreheadY) * 0.25);
+
+  // Include hair (1), face-skin (3), and contiguous head-top accessory/turban (5) above forehead
+  let crownTopY = fallbackCrown;
+  for (let y = 0; y < h; y++) {
+    let rowCnt = 0;
+    const off = y * w;
+    for (let x = bandX0; x < bandX1; x++) {
+      const cls = catMask[off + x];
+      if (cls === 1 || cls === 3 || (cls === 5 && y < foreheadY + faceW * 0.15)) rowCnt++;
+    }
+    if (rowCnt >= minRowPx) {
+      crownTopY = y;
+      break;
+    }
+  }
+
+  // Exact PhotoPass.ai 10th-percentile foreground top-y across [floor(faceMinX), ceil(faceMaxX)]
+  const pX0 = clamp(Math.floor(faceMinX), 0, w - 1);
+  const pX1 = clamp(Math.ceil(faceMaxX), pX0, w - 1);
+  const topYs = [];
+  for (let x = pX0; x <= pX1; x++) {
+    for (let y = 0; y < h; y++) {
+      if (1.0 - bgConfFull[y * w + x] >= 0.5) {
+        topYs.push(y);
+        break;
+      }
+    }
+  }
+  let crownP10Y = crownTopY;
+  if (topYs.length >= 6) {
+    topYs.sort((a, b) => a - b);
+    crownP10Y = topYs[Math.floor(0.1 * (topYs.length - 1))];
+  }
+  return { crownTopY, crownP10Y };
+}
+
+/**
+ * Rotate a canvas cleanly around its center with exact inscribed scale (zero dark corner triangles).
  */
 function rotateCanvasClean(srcCanvas, angleDeg) {
   if (Math.abs(angleDeg) < 0.05) return srcCanvas;
@@ -505,37 +636,28 @@ function rotateCanvasClean(srcCanvas, angleDeg) {
   out.height = h;
   const ctx = out.getContext('2d', { willReadFrequently: true });
 
-  // Sample average top border color for clean edge fill (white-matted later anyway)
-  const sctx = srcCanvas.getContext('2d', { willReadFrequently: true });
-  const topRow = sctx.getImageData(0, 0, w, 1).data;
-  let r = 0, g = 0, b = 0;
-  for (let i = 0; i < topRow.length; i += 4) {
-    r += topRow[i]; g += topRow[i + 1]; b += topRow[i + 2];
-  }
-  const n = w;
-  ctx.fillStyle = `rgb(${Math.round(r / n)}, ${Math.round(g / n)}, ${Math.round(b / n)})`;
+  ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, w, h);
 
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.translate(w / 2, h / 2);
   ctx.rotate((angleDeg * Math.PI) / 180);
-  // Slight scale-up (1 + |sin(theta)| * 0.4) keeps bottom shoulders filled cleanly
   const rad = Math.abs((angleDeg * Math.PI) / 180);
-  const scaleUp = 1 + Math.sin(rad) * 0.35;
+  const scaleUp = Math.min(1.38, Math.max(
+    Math.cos(rad) + (h / w) * Math.sin(rad),
+    Math.cos(rad) + (w / h) * Math.sin(rad)
+  ));
   ctx.scale(scaleUp, scaleUp);
   ctx.drawImage(srcCanvas, -w / 2, -h / 2);
   return out;
 }
 
 /**
- * Apply deterministic, non-generative photographic tone & color adjustments strictly to the canvas:
- *   - White-balance gains + manual warmth
- *   - Smooth gamma exposure
- *   - Left/right bounce-reflector shadow fill along nose axis
- *   - Dynamic range contrast stretch
- *   - Face specular highlight recovery (tames forehead/nose hot spots)
- *   - Targeted pupil red-eye neutralizer
+ * Apply deterministic, non-generative photographic tone & color adjustments strictly to the canvas.
+ *  - Eyes & mouth are explicitly masked OUT of highlightRecovery (sclera/catchlights never tinted!)
+ *  - skinRefRgb is passed through the same WB/exposure/contrast pipeline before highlight blending
+ *  - Contrast pivots around the image's own foreground median (skin-tone fair across Fitzpatrick I-VI)
  */
 function applyPhotographicAdjustments(canvas, adj, hints) {
   const hasToneWork =
@@ -564,47 +686,68 @@ function applyPhotographicAdjustments(canvas, adj, hints) {
   let gGain = adj.wbGains ? adj.wbGains[1] : 1.0;
   let bGain = adj.wbGains ? adj.wbGains[2] : 1.0;
   if (Math.abs(adj.warmth) > 0.5) {
-    const t = adj.warmth / 100; // -0.5..+0.5
+    const t = adj.warmth / 100;
     rGain *= 1 + t * 0.36;
     bGain *= 1 - t * 0.42;
   }
 
   // 2. Smooth photographic gamma LUT for exposure
-  // exposure > 0 brightens (gamma < 1), exposure < 0 darkens (gamma > 1)
   const gamma = Math.pow(2, -adj.exposure / 42);
   const gammaLut = new Float32Array(256);
   for (let i = 0; i < 256; i++) {
     gammaLut[i] = 255 * Math.pow(i / 255, gamma);
   }
 
-  // 3. Contrast stretch factor around mid-point (132)
+  // 3. Contrast stretch factor around adaptive pivot
   const contrastFactor = adj.contrast >= 0 ? 1 + (adj.contrast / 100) * 2.1 : 1 + (adj.contrast / 100) * 0.7;
+  const contrastPivot = hints?.skinPivot ?? 132;
 
   // 4. Horizontal shadow-fill reflector curve centered on nose axis
   const useShadowFill = Math.abs(adj.shadowFill) > 0.5;
   const noseX = hints?.noseX ?? w * 0.5;
   const faceW = Math.max(40, hints?.faceW ?? w * 0.35);
-  // Precompute per-column fill multiplier
   const colFill = new Float32Array(w);
   if (useShadowFill) {
-    const strength = Math.abs(adj.shadowFill) / 60; // 0..1 -> up to ~1.75x lift on darker side
+    const strength = Math.abs(adj.shadowFill) / 60;
     const liftLeft = adj.shadowFill > 0;
     for (let x = 0; x < w; x++) {
-      // Smooth sigmoid across nose bridge (width ~0.26 * faceW)
       const dx = (x - noseX) / (faceW * 0.26);
       const sideWeight = liftLeft ? 1 / (1 + Math.exp(dx)) : 1 / (1 + Math.exp(-dx));
-      colFill[x] = 1 + sideWeight * strength * 0.72;
+      colFill[x] = 1 + sideWeight * strength * 0.96;
     }
   } else {
     colFill.fill(1.0);
   }
 
-  // 5. Highlight recovery (tames bright specular hot spots on skin)
+  // 5. Highlight recovery — transform skinRefRgb through the EXACT same tone pipeline first!
   const hiStrength = clamp(adj.highlightRecovery / 100, 0, 1);
-  const skinTargetR = hints?.skinRefRgb?.[0] ?? 172;
-  const skinTargetG = hints?.skinRefRgb?.[1] ?? 138;
-  const skinTargetB = hints?.skinRefRgb?.[2] ?? 110;
+  const rawSkin = hints?.skinRefRgb ?? [172, 138, 110];
+  let skinTargetR = clamp(rawSkin[0] * rGain, 0, 255);
+  let skinTargetG = clamp(rawSkin[1] * gGain, 0, 255);
+  let skinTargetB = clamp(rawSkin[2] * bGain, 0, 255);
+  if (Math.abs(adj.exposure) > 0.5) {
+    skinTargetR = gammaLut[Math.round(skinTargetR)];
+    skinTargetG = gammaLut[Math.round(skinTargetG)];
+    skinTargetB = gammaLut[Math.round(skinTargetB)];
+  }
+  if (Math.abs(adj.contrast) > 0.5) {
+    skinTargetR = clamp(contrastPivot + (skinTargetR - contrastPivot) * contrastFactor, 0, 255);
+    skinTargetG = clamp(contrastPivot + (skinTargetG - contrastPivot) * contrastFactor, 0, 255);
+    skinTargetB = clamp(contrastPivot + (skinTargetB - contrastPivot) * contrastFactor, 0, 255);
+  }
+
   const faceBounds = hints?.faceBounds ?? null;
+  const protectedOvals = hints?.protectedOvals ?? []; // eyes + mouth strictly excluded from highlight recovery
+
+  const inProtectedOval = (x, y) => {
+    for (let k = 0; k < protectedOvals.length; k++) {
+      const o = protectedOvals[k];
+      const nx = (x - o.cx) / o.rx;
+      const ny = (y - o.cy) / o.ry;
+      if (nx * nx + ny * ny <= 1.0) return true;
+    }
+    return false;
+  };
 
   for (let y = 0; y < h; y++) {
     const rowOff = y * w;
@@ -615,24 +758,20 @@ function applyPhotographicAdjustments(canvas, adj, hints) {
       let G = d[p + 1];
       let B = d[p + 2];
 
-      // White balance
       R = clamp(R * rGain, 0, 255);
       G = clamp(G * gGain, 0, 255);
       B = clamp(B * bGain, 0, 255);
 
-      // Smooth gamma exposure
       if (Math.abs(adj.exposure) > 0.5) {
         R = gammaLut[Math.round(R)];
         G = gammaLut[Math.round(G)];
         B = gammaLut[Math.round(B)];
       }
 
-      // Bounce-reflector horizontal shadow fill (gentle highlight-preserving lift: lifts shadows without blowing out bright areas)
       if (useShadowFill) {
         const mult = colFill[x];
         if (mult > 1.001) {
           const lum = 0.299 * R + 0.587 * G + 0.114 * B;
-          // Roll off lift above lum 195 so highlights & white background stay natural
           const protect = clamp((240 - lum) / 110, 0, 1);
           const eff = 1 + (mult - 1) * protect;
           R = clamp(R * eff, 0, 255);
@@ -641,16 +780,18 @@ function applyPhotographicAdjustments(canvas, adj, hints) {
         }
       }
 
-      // Contrast (dynamic range) stretch
       if (Math.abs(adj.contrast) > 0.5) {
-        const pivot = 132;
-        R = clamp(pivot + (R - pivot) * contrastFactor, 0, 255);
-        G = clamp(pivot + (G - pivot) * contrastFactor, 0, 255);
-        B = clamp(pivot + (B - pivot) * contrastFactor, 0, 255);
+        R = clamp(contrastPivot + (R - contrastPivot) * contrastFactor, 0, 255);
+        G = clamp(contrastPivot + (G - contrastPivot) * contrastFactor, 0, 255);
+        B = clamp(contrastPivot + (B - contrastPivot) * contrastFactor, 0, 255);
       }
 
-      // Highlight recovery for specular hot spots inside face bounds
-      if (hiStrength > 0.01 && inFaceY && (!faceBounds || (x >= faceBounds.x0 && x <= faceBounds.x1))) {
+      if (
+        hiStrength > 0.01 &&
+        inFaceY &&
+        (!faceBounds || (x >= faceBounds.x0 && x <= faceBounds.x1)) &&
+        !inProtectedOval(x, y)
+      ) {
         const mx = Math.max(R, G, B);
         const mn = Math.min(R, G, B);
         const sat = mx > 0 ? ((mx - mn) / mx) * 255 : 0;
@@ -671,7 +812,7 @@ function applyPhotographicAdjustments(canvas, adj, hints) {
 
   // 6. Targeted Red-Eye Neutralizer strictly inside iris circles
   if (adj.fixRedEyes && hints?.irisCenters?.length) {
-    const pr = Math.max(5, Math.round((hints.ipdPx || 60) * 0.105));
+    const pr = Math.max(4, Math.round((hints.ipdPx || 60) * 0.085));
     for (const [cx, cy] of hints.irisCenters) {
       const x0 = Math.max(0, Math.round(cx - pr));
       const x1 = Math.min(w - 1, Math.round(cx + pr));
@@ -739,7 +880,13 @@ export class PassportStudioEngine {
     onProgress?.('Ready · 100% On-Device');
   }
 
-  async decodeUprightCanvas(file) {
+  /**
+   * Decode uploaded file to upright canvas, pre-filling #FFFFFF so transparent PNGs never turn black!
+   * Also returns raw Uint8Array bytes for Stage 0 untouched file audit.
+   */
+  async decodeUploadedFile(file) {
+    const ab = await file.arrayBuffer();
+    const rawBytes = new Uint8Array(ab);
     const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
     try {
       const maxDim = 2400;
@@ -750,10 +897,19 @@ export class PassportStudioEngine {
       canvas.width = w;
       canvas.height = h;
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      // Pre-fill pure white so transparent PNG backgrounds never become (0,0,0) black!
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, w, h);
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(bmp, 0, 0, w, h);
-      return { canvas, origWidth: bmp.width, origHeight: bmp.height };
+      return {
+        canvas,
+        rawBytes,
+        origWidth: bmp.width,
+        origHeight: bmp.height,
+        origFilename: file.name || 'uploaded_photo.jpg',
+      };
     } finally {
       bmp.close();
     }
@@ -778,189 +934,40 @@ export class PassportStudioEngine {
   }
 
   /**
-   * Compute deterministic Auto-Fix adjustments from a failed analysis result.
-   * Can target ALL fixable failures or a single specific ruleCode.
+   * Full 19-Rule + PhotoPass.ai Exact + ISO/IEC 29794-5 (OFIQ) Auditor on ANY canvas.
+   * Used BOTH for Stage 0 Raw Upload Audit ("Check As-Is") AND Stage 1 Post-Export Final Audit!
    */
-  computeAutoFix(lastResult, currentAdj, targetCode = null) {
-    const next = { ...DEFAULT_ADJUSTMENTS, ...currentAdj };
-    if (!lastResult || !lastResult.metrics) return next;
-    const m = lastResult.metrics;
-    const failed = new Set(lastResult.failedCodes || []);
-    const shouldFix = (code) => (targetCode ? targetCode === code : failed.has(code));
-
-    // 1. Tilted Face (auto-level horizon)
-    if (shouldFix('TILTED_FACE') && Math.abs(m.eyeRollDeg) <= 14.0) {
-      next.rotateDeg = Number(clamp((currentAdj.rotateDeg || 0) - m.eyeRollDeg, -14, 14).toFixed(1));
-    }
-
-    // 2. Unnatural Color (auto white-balance targeting natural daylight skin ratios R/G~1.24, R/B~1.68)
-    if (shouldFix('UNNATURAL_COLOR') && m.skinMeanRgb) {
-      const [sr, sg, sb] = m.skinMeanRgb;
-      const prevGains = currentAdj.wbGains || [1, 1, 1];
-      // Desired ratios relative to G: R/G = 1.24, B/G = 0.74 (so R/B = 1.675, G/B = 1.35)
-      const targetR = sg * 1.24;
-      const targetB = sg * 0.74;
-      let rg = clamp(targetR / Math.max(1, sr), 0.65, 1.85);
-      let gg = 1.0;
-      let bg = clamp(targetB / Math.max(1, sb), 0.65, 2.35);
-      // Normalize gains to preserve overall luminance
-      const lumBefore = 0.299 * sr + 0.587 * sg + 0.114 * sb;
-      const lumAfter = 0.299 * sr * rg + 0.587 * sg * gg + 0.114 * sb * bg;
-      const norm = lumBefore / Math.max(1, lumAfter);
-      next.wbGains = [
-        Number((prevGains[0] * rg * norm).toFixed(4)),
-        Number((prevGains[1] * gg * norm).toFixed(4)),
-        Number((prevGains[2] * bg * norm).toFixed(4)),
-      ];
-      next.warmth = 0;
-    }
-
-    // 3. Bad Exposure (smooth gamma lift/drop targeting skinMeanL ~ 132)
-    if (shouldFix('BAD_EXPOSURE')) {
-      const targetL = 134;
-      const curL = Math.max(18, m.skinMeanL || 128);
-      // Since gamma = 2^(-exp/42) and (curL/255)^gamma = targetL/255:
-      const reqGamma = Math.log(targetL / 255) / Math.log(curL / 255);
-      const deltaExp = -42 * Math.log2(clamp(reqGamma, 0.35, 2.2));
-      next.exposure = Math.round(clamp((currentAdj.exposure || 0) + deltaExp, -40, 60));
-    }
-
-    // 4. Bad Lighting (bounce-reflector fill on darker cheek)
-    if (shouldFix('BAD_LIGHTING') && m.leftCheek && m.rightCheek) {
-      const leftDarker = m.leftCheek < m.rightCheek;
-      const ratio = Math.max(m.leftCheek, m.rightCheek) / Math.max(15, Math.min(m.leftCheek, m.rightCheek));
-      // Solve 1 + strength * 0.72 ≈ ratio -> strength = (ratio - 1) / 0.72
-      const delta = clamp(((ratio - 1) / 0.68) * 60, 12, 58);
-      next.shadowFill = Math.round(clamp((currentAdj.shadowFill || 0) + (leftDarker ? delta : -delta), -60, 60));
-    }
-
-    // 5. Low Dynamic (stretch contrast into healthy fgRange >= 135)
-    if (shouldFix('LOW_DYNAMIC')) {
-      const curRange = Math.max(20, m.fgRange || 80);
-      const neededMult = clamp(148 / curRange, 1.25, 2.2);
-      const deltaContrast = ((neededMult - 1) / 2.1) * 100;
-      next.contrast = Math.round(clamp((currentAdj.contrast || 0) + deltaContrast, -30, 60));
-    }
-
-    // 6. Hot Spots (smooth highlight recovery)
-    if (shouldFix('HOT_SPOTS')) {
-      next.highlightRecovery = Math.max(currentAdj.highlightRecovery || 0, 88);
-    }
-
-    // 7. Red Eyes (targeted iris pupil neutralizer)
-    if (shouldFix('RED_EYES')) {
-      next.fixRedEyes = true;
-    }
-
-    // 8. Non Uniform Background
-    if (shouldFix('NON_UNIFORM_BG')) {
-      next.cleanBackground = true;
-      next.edgeTightness = Math.max(currentAdj.edgeTightness ?? 50, 62);
-    }
-
-    // 9. Framing / Ratio / Position rules -> reset cleanly to ICAO Auto-Center
-    if (
-      shouldFix('FACE_LENGTH_RATIO') ||
-      shouldFix('FACE_WIDTH_RATIO') ||
-      shouldFix('HORIZONTAL_POSITION') ||
-      shouldFix('VERTICAL_POSITION') ||
-      shouldFix('IMAGE_RATIO')
-    ) {
-      next.zoomAdjust = 1.0;
-      next.nudgeX = 0.0;
-      next.nudgeY = 0.0;
-    }
-
-    return next;
-  }
-
-  /**
-   * Full deterministic 19-rule Passport Seva pipeline.
-   */
-  async processPhoto(sourceCanvas, options = {}) {
-    const adj = { ...DEFAULT_ADJUSTMENTS, ...options };
-    const filename = options.filename || 'passport_photo.jpg';
-
-    // Step A: Apply rotation first if requested (straightens horizon before landmarks/crop)
-    let workCanvas = Math.abs(adj.rotateDeg) >= 0.05 ? rotateCanvasClean(sourceCanvas, adj.rotateDeg) : sourceCanvas;
-
-    // Quick geometry hint pass if shadowFill / highlightRecovery / fixRedEyes need nose/face/iris coordinates
-    let preHints = null;
-    if (Math.abs(adj.shadowFill) > 0.5 || adj.highlightRecovery > 0.5 || adj.fixRedEyes) {
-      const preFace = this.faceLandmarker.detect(workCanvas);
-      if (preFace.faceLandmarks && preFace.faceLandmarks.length === 1) {
-        const pl = preFace.faceLandmarks[0];
-        const pw = workCanvas.width, ph = workCanvas.height;
-        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-        for (const lm of pl) {
-          const px = lm.x * pw, py = lm.y * ph;
-          if (px < x0) x0 = px; if (px > x1) x1 = px;
-          if (py < y0) y0 = py; if (py > y1) y1 = py;
-        }
-        // Sample clean cheek skin RGB reference (away from forehead hot spot)
-        const pctx = workCanvas.getContext('2d', { willReadFrequently: true });
-        const samplePt = (idx) => {
-          const cx = clamp(Math.round(pl[idx].x * pw), 4, pw - 5);
-          const cy = clamp(Math.round(pl[idx].y * ph), 4, ph - 5);
-          const d = pctx.getImageData(cx - 4, cy - 4, 9, 9).data;
-          let rr = 0, gg = 0, bb = 0, c = 0;
-          for (let i = 0; i < d.length; i += 4) { rr += d[i]; gg += d[i + 1]; bb += d[i + 2]; c++; }
-          return [rr / c, gg / c, bb / c];
-        };
-        const c1 = samplePt(50), c2 = samplePt(280);
-        const leX = (pl[33].x + pl[133].x) * 0.5 * pw;
-        const leY = (pl[33].y + pl[133].y) * 0.5 * ph;
-        const reX = (pl[362].x + pl[263].x) * 0.5 * pw;
-        const reY = (pl[362].y + pl[263].y) * 0.5 * ph;
-        preHints = {
-          noseX: pl[1].x * pw,
-          faceW: x1 - x0,
-          ipdPx: Math.hypot(reX - leX, reY - leY),
-          faceBounds: { x0: Math.max(0, x0), y0: Math.max(0, y0 - (y1 - y0) * 0.12), x1: Math.min(pw, x1), y1: Math.min(ph, y1) },
-          skinRefRgb: [(c1[0] + c2[0]) * 0.5, (c1[1] + c2[1]) * 0.5, (c1[2] + c2[2]) * 0.5],
-          irisCenters: pl.length > 473 ? [[pl[468].x * pw, pl[468].y * ph], [pl[473].x * pw, pl[473].y * ph]] : [],
-        };
-      }
-    }
-
-    // Step B: Apply deterministic non-generative photographic adjustments
-    workCanvas = applyPhotographicAdjustments(workCanvas, adj, preHints);
-
-    const w = workCanvas.width;
-    const h = workCanvas.height;
-    const ctx = workCanvas.getContext('2d', { willReadFrequently: true });
+  evaluateCanvas(canvas, {
+    fileMeta = null,          // { width, height, kb, baselineOk, chOk, orientOk, format }
+    srcResOk = true,          // source resolution floor from original upload
+    sourceMonochrome = false, // true if original upload was B&W / grayscale
+    sourceCrownClipped = false,
+    cropOutOfBounds = false,
+    strictExportBg = true,
+  } = {}) {
+    const w = canvas.width;
+    const h = canvas.height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
     const rgba = ctx.getImageData(0, 0, w, h).data;
     const gray = rgbToGrayFloat(rgba, w, h);
 
-    // Step C: Detect Face & Landmarks on adjusted source
-    const faceRes = this.faceLandmarker.detect(workCanvas);
+    const faceRes = this.faceLandmarker.detect(canvas);
     const numFaces = faceRes.faceLandmarks ? faceRes.faceLandmarks.length : 0;
-
     if (numFaces !== 1) {
       const code = numFaces === 0 ? 'NO_FACE_DETECTED' : 'MULTIPLE_FACES';
       return {
-        passed: false,
-        status: 'FAIL',
-        failedCodes: [code],
-        fixableFailedCodes: [],
-        unfixableFailedCodes: [code],
-        ruleChecks: [
-          {
-            code,
-            label: RULE_META[code].name,
-            fixable: false,
-            passed: false,
-            measured: `${numFaces} faces found`,
-            expected: 'Exactly 1 frontal face',
-          },
-        ],
-        binaryChecks: [],
-        metrics: { numFaces, sourceSize: [w, h] },
-        exportResult: null,
-        rawCropCanvas: null,
-        finalCanvas: null,
+        numFaces,
+        ruleChecks: [{
+          code,
+          label: RULE_META[code].name,
+          fixable: false,
+          passed: false,
+          measured: `${numFaces} faces found`,
+          expected: 'Exactly 1 frontal face',
+        }],
+        metrics: { numFaces, width: fileMeta?.width ?? w, height: fileMeta?.height ?? h },
         guides: null,
-        adjustments: adj,
+        monoInfo: { isMonochrome: sourceMonochrome },
       };
     }
 
@@ -969,8 +976,9 @@ export class PassportStudioEngine {
     for (const c of faceRes.faceBlendshapes[0].categories) bs[c.categoryName] = c.score;
     const mat = faceRes.facialTransformationMatrixes[0].data;
 
-    const seg = this.runSegmentation(workCanvas);
+    const seg = this.runSegmentation(canvas);
     const catMask = resampleCategoryNearest(seg.catCopy, seg.cw, seg.ch, w, h);
+    const bgConfFull = resampleFloatMaskBilinear(seg.bgConfCopy, seg.cw, seg.ch, w, h);
 
     let faceMinX = Infinity, faceMaxX = -Infinity, faceMinY = Infinity, faceMaxY = -Infinity;
     for (const lm of lms) {
@@ -979,6 +987,7 @@ export class PassportStudioEngine {
       if (py < faceMinY) faceMinY = py; if (py > faceMaxY) faceMaxY = py;
     }
     const faceW = faceMaxX - faceMinX;
+    const faceH = faceMaxY - faceMinY;
     const chinY = lms[152].y * h;
     const foreheadY = lms[10].y * h;
 
@@ -992,75 +1001,267 @@ export class PassportStudioEngine {
     const eyeRollDeg = (Math.atan2(reY - leY, reX - leX) * 180) / Math.PI;
     const { pitch: pitchDeg, yaw: yawDeg } = matrixToEulerDeg(mat);
 
-    const bandX0 = clamp(Math.floor(faceMinX - faceW * 0.25), 0, w - 1);
-    const bandX1 = clamp(Math.ceil(faceMaxX + faceW * 0.25), bandX0 + 1, w);
-    const minRowPx = Math.max(6, Math.floor(faceW * 0.06));
-    let crownY = Math.max(0, foreheadY - (chinY - foreheadY) * 0.25);
-    for (let y = 0; y < h; y++) {
-      let rowCnt = 0;
-      const off = y * w;
-      for (let x = bandX0; x < bandX1; x++) {
-        const cls = catMask[off + x];
-        if (cls === 1 || cls === 3) rowCnt++;
-      }
-      if (rowCnt >= minRowPx) { crownY = y; break; }
-    }
-    const headHPx = Math.max(1, chinY - crownY);
+    const { crownTopY, crownP10Y } = measureDualCrown(catMask, bgConfFull, w, h, faceMinX, faceMaxX, foreheadY, chinY);
+    const headHeightP10Pct = ((chinY - crownP10Y) / h) * 100;
+    const headHeightTopPct = ((chinY - crownTopY) / h) * 100;
+    const headPctRounded = Math.round(headHeightP10Pct);
+    const crownCutoff = crownP10Y <= h * 0.01 || crownTopY <= 2;
+    const faceWidthRatio = faceW / w;
+    const faceAreaRatio = (faceW * faceH) / (w * h);
+    const centerOffsetPct = Math.abs(eyeMidX / w - 0.5) * 100;
+    const eyeFromBotPct = ((h - eyeMidY) / h) * 100;
+    const ofiqTH = (chinY - eyeMidY) / h;
 
-    // --- Evaluate Source Rules (all 19 official Passport Seva rules) ---
+    const monoInfo = sourceMonochrome ? { isMonochrome: true, p95RB: 0, p95RG: 0 } : detectMonochrome(rgba, catMask, w, h);
+
+    // --- Biometric & Photometric Rules ---
     const ruleChecks = [];
-    const addRule = (code, passed, measured, expected) => {
+    const addRule = (code, passed, measured, expected, fixableOverride = null) => {
       ruleChecks.push({
         code,
         label: RULE_META[code]?.name || code,
-        fixable: Boolean(RULE_META[code]?.fixable),
+        fixable: fixableOverride !== null ? fixableOverride : Boolean(RULE_META[code]?.fixable),
         passed,
         measured,
         expected,
       });
     };
 
-    // 1. Minimum Resolution (source floor: allows 600x600 pharmacy photos, blocks tiny 240x320 upscale traps)
-    const neededCropH = headHPx / 0.8;
-    const neededCropW = neededCropH * (TARGET_W / TARGET_H);
-    const srcResOk = neededCropH >= 380 && neededCropW >= 295 && Math.min(w, h) >= 420;
+    // 1. Minimum Resolution & Format
+    const fW = fileMeta?.width ?? w;
+    const fH = fileMeta?.height ?? h;
+    const dimExact = fW === TARGET_W && fH === TARGET_H;
+    const kb = fileMeta?.kb ?? 140;
+    const sizeOk = kb >= 10 && kb <= 250;
+    const fmtOk = fileMeta ? (fileMeta.baselineOk && fileMeta.chOk && fileMeta.orientOk) : true;
+    const minResPass = srcResOk && dimExact && sizeOk && fmtOk;
+    addRule(
+      'MIN_RESOLUTION',
+      minResPass,
+      !srcResOk
+        ? `Source too small (${fW}×${fH}, IED ${Math.round(ipdPx)}px)`
+        : !dimExact
+        ? `${fW}×${fH} px (must be 630×810)`
+        : !fmtOk
+        ? `${fileMeta.format || 'Invalid'} / EXIF / non-SOF0`
+        : `${fW}×${fH} · ${kb.toFixed(1)} KB`,
+      '630×810 color baseline JPG · ≤250 KB',
+      // In As-Is mode, wrong dimensions on a large enough source ARE fixable in Prepare Studio!
+      !srcResOk ? false : (!dimExact || !fmtOk || !sizeOk)
+    );
 
-    // 8. Tilted Face
-    addRule('TILTED_FACE', Math.abs(eyeRollDeg) <= 3.0, `${eyeRollDeg >= 0 ? '+' : ''}${eyeRollDeg.toFixed(2)}°`, 'Within ±3.0°');
+    // 2. Image Ratio (7:9 exact)
+    const arErr = fH > 0 ? Math.abs(fW / fH - TARGET_W / TARGET_H) / (TARGET_W / TARGET_H) : 1;
+    const ratioOk = dimExact || arErr < 0.01;
+    addRule(
+      'IMAGE_RATIO',
+      ratioOk && dimExact,
+      `${fW}:${fH} (${(fW / Math.max(1, fH)).toFixed(3)})`,
+      'Exact 7:9 (630×810)'
+    );
 
-    // 17. Non Frontal
-    addRule('NON_FRONTAL', Math.abs(yawDeg) <= 7.0 && Math.abs(pitchDeg) <= 8.0, `Yaw ${yawDeg.toFixed(1)}° · Pitch ${pitchDeg.toFixed(1)}°`, 'Yaw ±7° · Pitch ±8°');
+    // 3. Face Length Ratio (PhotoPass exact 80-85% rounded on 10th-percentile crown -> chin!)
+    const headLenOk = !crownCutoff && !cropOutOfBounds && headPctRounded >= 80 && headPctRounded <= 85;
+    addRule(
+      'FACE_LENGTH_RATIO',
+      headLenOk,
+      crownCutoff
+        ? `Top of head cut off (${headHeightP10Pct.toFixed(0)}%)`
+        : `${headHeightP10Pct.toFixed(1)}% (PhotoPass ${headPctRounded}%)`,
+      '80–85% chin-to-crown',
+      !sourceCrownClipped && !cropOutOfBounds
+    );
+
+    // 4. Face Width Ratio + GPSP 2.0 Face Ratio (0.30..0.60)
+    const widthOk = faceWidthRatio >= 0.42 && faceWidthRatio <= 0.68 && faceAreaRatio >= 0.26 && faceAreaRatio <= 0.60;
+    addRule(
+      'FACE_WIDTH_RATIO',
+      widthOk,
+      `W ${(faceWidthRatio * 100).toFixed(1)}% · Area ${faceAreaRatio.toFixed(2)}`,
+      'W 42–68% · Area 0.26–0.60'
+    );
+
+    // 5. Horizontal Position
+    addRule(
+      'HORIZONTAL_POSITION',
+      centerOffsetPct <= 3.0,
+      `${centerOffsetPct.toFixed(2)}% offset`,
+      'Centered ≤ 3.0%'
+    );
+
+    // 6. Vertical Position + Bottom Torso Continuity Guard (catches white-band padding / floating head!)
+    let bottomFg = 0, bottomTotal = 0;
+    const byStart = Math.max(0, h - 6);
+    const bxStart = Math.floor(w * 0.2), bxEnd = Math.ceil(w * 0.8);
+    for (let y = byStart; y < h; y++) {
+      const off = y * w;
+      for (let x = bxStart; x < bxEnd; x++) {
+        if (catMask[off + x] !== 0) bottomFg++;
+        bottomTotal++;
+      }
+    }
+    const bottomContinuity = bottomTotal > 0 ? bottomFg / bottomTotal : 1;
+    const crownMarginMin = Math.max(14, Math.round(h * 0.02));
+    const crownMarginMax = Math.round(h * 0.13);
+    const vertOk =
+      !sourceCrownClipped &&
+      !cropOutOfBounds &&
+      !crownCutoff &&
+      eyeFromBotPct >= 46.0 &&
+      eyeFromBotPct <= 66.0 &&
+      crownTopY >= crownMarginMin &&
+      crownTopY <= crownMarginMax &&
+      bottomContinuity >= 0.18;
+    addRule(
+      'VERTICAL_POSITION',
+      vertOk,
+      bottomContinuity < 0.18
+        ? `Floating torso / bottom padded (${Math.round(bottomContinuity * 100)}%)`
+        : `Eyes ${eyeFromBotPct.toFixed(0)}% · Crown ${Math.round(crownTopY)}px`,
+      `Eyes 46–66% · Crown ${crownMarginMin}–${crownMarginMax}px`,
+      !sourceCrownClipped && !cropOutOfBounds
+    );
+
+    // 7. Non Uniform Background (Dual Check: PhotoPass eroded check + strict un-eroded border & 1-4px halo chroma!)
+    const bgBin = new Uint8Array(w * h);
+    const fgBin = new Uint8Array(w * h);
+    for (let i = 0; i < catMask.length; i++) {
+      if (catMask[i] === 0) bgBin[i] = 1; else fgBin[i] = 1;
+    }
+    const bgEroded = morphBinary(bgBin, w, h, Math.max(3, Math.round(w * 0.008)), false);
+    let rSum = 0, gSum = 0, bSum = 0, lSum = 0, lSqSum = 0, pureCnt = 0, bgCnt = 0;
+    for (let i = 0, p = 0; i < bgEroded.length; i++, p += 4) {
+      if (bgEroded[i]) {
+        const r = rgba[p], g = rgba[p + 1], b = rgba[p + 2], lum = gray[i];
+        rSum += r; gSum += g; bSum += b; lSum += lum; lSqSum += lum * lum;
+        if (lum >= 245) pureCnt++;
+        bgCnt++;
+      }
+    }
+    const meanR = bgCnt ? rSum / bgCnt : 0;
+    const meanG = bgCnt ? gSum / bgCnt : 0;
+    const meanB = bgCnt ? bSum / bgCnt : 0;
+    const minCh = Math.min(meanR, meanG, meanB);
+    const tintDelta = Math.max(meanR, meanG, meanB) - minCh;
+    const meanL = bgCnt ? lSum / bgCnt : 0;
+    const bgStd = bgCnt ? Math.sqrt(Math.max(0, lSqSum / bgCnt - meanL * meanL)) : 255;
+    const purePct = bgCnt ? (pureCnt / bgCnt) * 100 : 0;
+
+    // Close-range hair-boundary halo check (1..5px outside foreground, catches dark AND colored halos!)
+    const ringOuter = morphBinary(fgBin, w, h, 5, true);
+    const ringInner = morphBinary(fgBin, w, h, 1, true);
+    const haloVals = [];
+    let haloChromaSum = 0;
+    for (let i = 0, p = 0; i < ringOuter.length; i++, p += 4) {
+      if (ringOuter[i] && !ringInner[i] && bgBin[i]) {
+        haloVals.push(gray[i]);
+        haloChromaSum += Math.max(rgba[p], rgba[p + 1], rgba[p + 2]) - Math.min(rgba[p], rgba[p + 1], rgba[p + 2]);
+      }
+    }
+    const haloMean = haloVals.length ? haloVals.reduce((a, b) => a + b, 0) / haloVals.length : 255;
+    const haloP10 = haloVals.length ? percentile(haloVals, 10) : 255;
+    const haloChroma = haloVals.length ? haloChromaSum / haloVals.length : 0;
+
+    // Independent upper-border strip check (does not trust segmentation alone!)
+    let borderSum = 0, borderSq = 0, borderCnt = 0;
+    const topStripH = Math.max(6, Math.round(h * 0.025));
+    for (let y = 0; y < topStripH; y++) {
+      for (let x = 0; x < w; x++) {
+        if (bgBin[y * w + x]) {
+          const lum = gray[y * w + x];
+          borderSum += lum; borderSq += lum * lum; borderCnt++;
+        }
+      }
+    }
+    const borderMean = borderCnt > 20 ? borderSum / borderCnt : meanL;
+    const borderStd = borderCnt > 20 ? Math.sqrt(Math.max(0, borderSq / borderCnt - borderMean * borderMean)) : bgStd;
+
+    const bgOk = strictExportBg
+      ? minCh >= 246 && tintDelta <= 4.0 && bgStd <= 6.5 && purePct >= 96.0 && haloMean >= 238 && haloP10 >= 210 && haloChroma <= 8.0 && borderMean >= 246 && borderStd <= 6.5
+      : minCh >= 240 && tintDelta <= 8.0 && bgStd <= 10.0 && purePct >= 92.0;
+    addRule(
+      'NON_UNIFORM_BG',
+      bgOk,
+      `RGB(${Math.round(meanR)},${Math.round(meanG)},${Math.round(meanB)}) · σ=${bgStd.toFixed(1)} · halo=${Math.round(haloMean)}`,
+      'Pure uniform #FFFFFF · zero halo'
+    );
+
+    // 8. Tilted Face (only marked fixable if |roll| <= 14°)
+    const canFixTilt = Math.abs(eyeRollDeg) <= 14.0;
+    addRule(
+      'TILTED_FACE',
+      Math.abs(eyeRollDeg) <= 3.0,
+      `${eyeRollDeg >= 0 ? '+' : ''}${eyeRollDeg.toFixed(2)}°`,
+      'Within ±3.0°',
+      canFixTilt
+    );
+
+    // 17. Non Frontal + Eye Gaze Check!
+    const gazeMax = Math.max(
+      bs.eyeLookInLeft ?? 0, bs.eyeLookOutLeft ?? 0,
+      bs.eyeLookInRight ?? 0, bs.eyeLookOutRight ?? 0,
+      bs.eyeLookUpLeft ?? 0, bs.eyeLookUpRight ?? 0,
+      bs.eyeLookDownLeft ?? 0, bs.eyeLookDownRight ?? 0
+    );
+    let irisOffMax = 0;
+    if (lms.length > 473) {
+      const lSpan = Math.max(1e-4, Math.abs(lms[133].x - lms[33].x));
+      const rSpan = Math.max(1e-4, Math.abs(lms[263].x - lms[362].x));
+      const lOff = Math.abs((lms[468].x - 0.5 * (lms[33].x + lms[133].x)) / lSpan);
+      const rOff = Math.abs((lms[473].x - 0.5 * (lms[362].x + lms[263].x)) / rSpan);
+      irisOffMax = Math.max(lOff, rOff);
+    }
+    const gazeOk = gazeMax <= 0.55 && irisOffMax <= 0.30;
+    const frontalOk = Math.abs(yawDeg) <= 6.5 && Math.abs(pitchDeg) <= 7.5 && gazeOk;
+    addRule(
+      'NON_FRONTAL',
+      frontalOk,
+      !gazeOk
+        ? `Gaze off-center (${gazeMax.toFixed(2)})`
+        : `Yaw ${yawDeg.toFixed(1)}° · Pitch ${pitchDeg.toFixed(1)}°`,
+      'Yaw ±6.5° · Pitch ±7.5° · Looking at lens'
+    );
 
     // 16. Eye Closed
     const blinkL = bs.eyeBlinkLeft ?? 0, blinkR = bs.eyeBlinkRight ?? 0;
     const earL = eyeAspectRatio(lms, w, h, true), earR = eyeAspectRatio(lms, w, h, false);
-    addRule('EYE_CLOSED', blinkL <= 0.45 && blinkR <= 0.45 && Math.min(earL, earR) >= 0.16, `EAR ${Math.min(earL, earR).toFixed(2)} · Blink ${Math.max(blinkL, blinkR).toFixed(2)}`, 'Both eyes open');
+    const eyesOk = blinkL <= 0.45 && blinkR <= 0.45 && Math.min(earL, earR) >= 0.16;
+    addRule(
+      'EYE_CLOSED',
+      eyesOk,
+      `EAR ${Math.min(earL, earR).toFixed(2)} · Blink ${Math.max(blinkL, blinkR).toFixed(2)}`,
+      'Both eyes open'
+    );
 
-    // 15. Mouth Open
+    // 15. Mouth Open (+ neutral expression & inner-lip teeth check)
     const jawOpen = bs.jawOpen ?? 0;
     const smileAvg = 0.5 * ((bs.mouthSmileLeft ?? 0) + (bs.mouthSmileRight ?? 0));
     const lipGapNorm = (Math.abs(lms[14].y - lms[13].y) * h) / Math.max(1, ipdPx);
-    addRule('MOUTH_OPEN', jawOpen <= 0.12 && lipGapNorm <= 0.085 && smileAvg <= 0.35, `Jaw ${jawOpen.toFixed(2)} · Smile ${smileAvg.toFixed(2)}`, 'Closed & neutral');
+    const mouthOk = jawOpen <= 0.12 && lipGapNorm <= 0.085 && smileAvg <= 0.30;
+    addRule(
+      'MOUTH_OPEN',
+      mouthOk,
+      `Jaw ${jawOpen.toFixed(2)} · Smile ${smileAvg.toFixed(2)}`,
+      'Closed & neutral'
+    );
 
-    // 18. Glasses Reflection
+    // 18. Glasses Reflection (+ Dark Sunglasses)
     const glasses = detectGlasses(rgba, gray, w, h, lms);
-    addRule('GLASSES_REFLECTION', glasses.score < 0.45, glasses.score < 0.45 ? 'No glasses' : `Detected (${glasses.score.toFixed(2)})`, 'No glasses allowed');
+    addRule(
+      'GLASSES_REFLECTION',
+      glasses.score < 0.45,
+      glasses.score < 0.45
+        ? 'No glasses'
+        : glasses.darkLensCnt >= 2
+        ? 'Sunglasses detected'
+        : `Frames/glare (${glasses.score.toFixed(2)})`,
+      'No glasses allowed'
+    );
 
-    // 14. Red Eyes
-    const redEyeFrac = detectRedEyes(rgba, w, h, lms, ipdPx);
-    addRule('RED_EYES', redEyeFrac <= 0.06, `${(redEyeFrac * 100).toFixed(1)}% red pupil`, '≤ 6.0%');
-
-    // 19. Blurred (contrast-normalized sharpness)
-    const fx0 = clamp(Math.floor(faceMinX), 0, w - 16);
-    const fy0 = clamp(Math.floor(eyeMidY - ipdPx * 0.45), 0, h - 16);
-    const fx1 = clamp(Math.ceil(faceMaxX), fx0 + 16, w);
-    const fy1 = clamp(Math.ceil(chinY - ipdPx * 0.15), fy0 + 16, h);
-    const { lapVar, tenengrad } = measureFaceSharpness(workCanvas, fx0, fy0, fx1, fy1);
-    addRule('BLURRED', lapVar >= 55.0 && tenengrad >= 950.0, `Sharpness ${lapVar.toFixed(0)}`, 'Sharpness ≥ 55');
-
-    // Skin pixel stats for Exposure, Lighting, Dynamic Range, Color, Hot Spots
+    // Skin pixel stats (face-skin class 3) + OFIQ luminance Shannon entropy
     let skinSum = 0, skinSqSum = 0, skinR = 0, skinG = 0, skinB = 0;
     let skinCnt = 0, hiClip = 0, loClip = 0, hotCnt = 0;
+    const skinHist = new Uint32Array(256);
     const fgSample = [];
     const fgStep = Math.max(1, Math.floor((w * h) / 20000));
     for (let i = 0; i < catMask.length; i++) {
@@ -1071,6 +1272,7 @@ export class PassportStudioEngine {
         const R = rgba[p], G = rgba[p + 1], B = rgba[p + 2];
         skinSum += v; skinSqSum += v * v;
         skinR += R; skinG += G; skinB += B;
+        skinHist[clamp(Math.round(v), 0, 255)]++;
         if (v > 245) hiClip++;
         if (v < 25) loClip++;
         const mx = Math.max(R, G, B), mn = Math.min(R, G, B);
@@ -1088,54 +1290,533 @@ export class PassportStudioEngine {
     const meanSG = skinCnt > 100 ? skinG / skinCnt : 120;
     const meanSB = skinCnt > 100 ? skinB / skinCnt : 95;
 
-    // 9. Bad Exposure
-    addRule('BAD_EXPOSURE', skinMean >= 68 && skinMean <= 220 && hiFrac < 0.05 && loFrac < 0.08, `Skin L ${skinMean.toFixed(0)}/255`, 'Balanced 68–220');
-
-    // 10. Bad Lighting (symmetric cheeks)
-    const cheekPatch = (idx) => {
-      const cx = Math.round(lms[idx].x * w), cy = Math.round(lms[idx].y * h);
-      const r = Math.max(4, Math.round(ipdPx * 0.08));
-      let s = 0, c = 0;
-      for (let y = Math.max(0, cy - r); y < Math.min(h, cy + r); y++) {
-        for (let x = Math.max(0, cx - r); x < Math.min(w, cx + r); x++) {
-          s += gray[y * w + x]; c++;
+    let shannonEntropy = 0;
+    if (skinCnt > 100) {
+      for (let b = 0; b < 256; b++) {
+        if (skinHist[b] > 0) {
+          const prob = skinHist[b] / skinCnt;
+          shannonEntropy -= prob * Math.log2(prob);
         }
       }
-      return c ? s / c : skinMean;
+    } else {
+      shannonEntropy = 7.0;
+    }
+
+    // Upper-mid cheek ROIs (OFIQ: strictly above beard line!) for Lighting & Natural Color
+    const mouthY = 0.5 * (lms[13].y + lms[14].y) * h;
+    const emd = Math.max(ipdPx * 0.6, mouthY - eyeMidY);
+    const side = Math.max(8, Math.round(0.30 * ipdPx));
+    const sampleCheekBox = (cx, cy) => {
+      const x0 = clamp(Math.round(cx - side * 0.5), 0, w - 2);
+      const y0 = clamp(Math.round(cy + 0.44 * emd), 0, h - 2);
+      const x1 = clamp(x0 + side, x0 + 1, w);
+      const y1 = clamp(y0 + side, y0 + 1, h);
+      const hist = new Float32Array(32);
+      let sL = 0, sR = 0, sG = 0, sB = 0, c = 0;
+      for (let y = y0; y < y1; y++) {
+        const off = y * w;
+        for (let x = x0; x < x1; x++) {
+          const idx = off + x;
+          const v = gray[idx];
+          const p = idx * 4;
+          sL += v; sR += rgba[p]; sG += rgba[p + 1]; sB += rgba[p + 2];
+          hist[clamp(Math.floor(v / 8), 0, 31)]++;
+          c++;
+        }
+      }
+      if (c > 0) for (let b = 0; b < 32; b++) hist[b] /= c;
+      return c > 0
+        ? { meanL: sL / c, r: sR / c, g: sG / c, b: sB / c, hist }
+        : { meanL: skinMean, r: meanSR, g: meanSG, b: meanSB, hist };
     };
-    const leftCheek = (cheekPatch(50) + cheekPatch(101) + cheekPatch(205) + cheekPatch(118)) / 4;
-    const rightCheek = (cheekPatch(280) + cheekPatch(330) + cheekPatch(425) + cheekPatch(347)) / 4;
-    const lrDiff = Math.abs(leftCheek - rightCheek);
-    const lrAsym = lrDiff / Math.max(1, leftCheek + rightCheek);
-    addRule('BAD_LIGHTING', lrAsym <= 0.18 && lrDiff <= 52.0, `Δ${lrDiff.toFixed(0)} (${(lrAsym * 100).toFixed(1)}%)`, 'Asymmetry ≤ 18%');
+    const leftCheekBox = sampleCheekBox(leX, leY);
+    const rightCheekBox = sampleCheekBox(reX, reY);
+    let histInt = 0;
+    for (let b = 0; b < 32; b++) histInt += Math.min(leftCheekBox.hist[b], rightCheekBox.hist[b]);
 
-    // 11. Low Dynamic
+    // 14. Red Eyes (normalized against local cheek R/G so warm light casts don't false-trigger!)
+    const cheekRg = (leftCheekBox.r + rightCheekBox.r) / Math.max(1, leftCheekBox.g + rightCheekBox.g);
+    const redEyeFrac = detectRedEyes(rgba, w, h, lms, ipdPx, cheekRg);
+    addRule('RED_EYES', redEyeFrac <= 0.06, `${(redEyeFrac * 100).toFixed(1)}% red pupil`, '≤ 6.0%');
+
+    // 19. Blurred (inner face + dedicated eye-band sharpness)
+    const fx0 = clamp(Math.floor(faceMinX), 0, w - 16);
+    const fy0 = clamp(Math.floor(eyeMidY - ipdPx * 0.45), 0, h - 16);
+    const fx1 = clamp(Math.ceil(faceMaxX), fx0 + 16, w);
+    const fy1 = clamp(Math.ceil(chinY - ipdPx * 0.15), fy0 + 16, h);
+    const { lapVar, tenengrad } = measureRoiSharpness(canvas, fx0, fy0, fx1, fy1, 256);
+    const eyeSharp = measureRoiSharpness(
+      canvas,
+      clamp(Math.floor(leX - ipdPx * 0.42), 0, w - 16),
+      clamp(Math.floor(eyeMidY - ipdPx * 0.25), 0, h - 16),
+      clamp(Math.ceil(reX + ipdPx * 0.42), 16, w),
+      clamp(Math.ceil(eyeMidY + ipdPx * 0.25), 16, h),
+      192
+    );
+    const sharpOk = lapVar >= 55.0 && tenengrad >= 950.0 && eyeSharp.lapVar >= 38.0;
+    addRule('BLURRED', sharpOk, `Sharpness ${lapVar.toFixed(0)} · Eyes ${eyeSharp.lapVar.toFixed(0)}`, 'Sharpness ≥ 55 · Eyes ≥ 38');
+
+    // 9. Bad Exposure (skin-tone-fair floor 62..198 per OFIQ LuminanceMean + clipping check)
+    const expOk = skinMean >= 62 && skinMean <= 198 && hiFrac < 0.05 && loFrac < 0.09;
+    addRule('BAD_EXPOSURE', expOk, `Skin L ${skinMean.toFixed(0)}/255 · hi ${(hiFrac * 100).toFixed(1)}%`, 'Balanced 62–198');
+
+    // 10. Bad Lighting (upper-mid cheek asymmetry + OFIQ histogram intersection)
+    const lrDiff = Math.abs(leftCheekBox.meanL - rightCheekBox.meanL);
+    const lrAsym = lrDiff / Math.max(1, leftCheekBox.meanL + rightCheekBox.meanL);
+    const lightOk = lrAsym <= 0.16 && lrDiff <= 46.0 && (histInt >= 0.20 || lrAsym <= 0.10);
+    addRule('BAD_LIGHTING', lightOk, `Δ${lrDiff.toFixed(0)} (${(lrAsym * 100).toFixed(1)}%) · H=${histInt.toFixed(2)}`, 'Asymmetry ≤ 16%');
+
+    // 11. Low Dynamic (foreground tonal range + skin std + OFIQ Shannon entropy)
     const fgRange = fgSample.length > 50 ? percentile(fgSample, 95) - percentile(fgSample, 5) : 140;
-    addRule('LOW_DYNAMIC', fgRange >= 82 && skinStd >= 14, `Range ${fgRange.toFixed(0)} · σ=${skinStd.toFixed(0)}`, 'Range ≥ 82 · σ ≥ 14');
+    const dynOk = fgRange >= 82 && skinStd >= 14 && shannonEntropy >= 5.4;
+    addRule('LOW_DYNAMIC', dynOk, `Range ${fgRange.toFixed(0)} · H=${shannonEntropy.toFixed(1)}b`, 'Range ≥ 82 · H ≥ 5.4 bits');
 
-    // 12. Unnatural Color
+    // 12. Unnatural Color (Monochrome hard-block + OFIQ CIELAB natural cheek color + RGB ratios)
+    const cheekR = 0.5 * (leftCheekBox.r + rightCheekBox.r);
+    const cheekG = 0.5 * (leftCheekBox.g + rightCheekBox.g);
+    const cheekB = 0.5 * (leftCheekBox.b + rightCheekBox.b);
+    const cheekLab = rgbToLab(cheekR, cheekG, cheekB);
     const rgRatio = meanSR / Math.max(1, meanSG);
     const rbRatio = meanSR / Math.max(1, meanSB);
     const gbRatio = meanSG / Math.max(1, meanSB);
-    const colorOk = rgRatio >= 1.06 && rgRatio <= 1.52 && rbRatio >= 1.15 && rbRatio <= 2.15 && gbRatio >= 1.02 && gbRatio <= 1.62;
-    addRule('UNNATURAL_COLOR', colorOk, `R/G ${rgRatio.toFixed(2)} · R/B ${rbRatio.toFixed(2)}`, 'Natural daylight skin');
+    const labOk = cheekLab.a >= 4.0 && cheekLab.a <= 28.0 && cheekLab.b >= 4.0 && cheekLab.b <= 38.0;
+    const rgbRatioOk = rgRatio >= 1.05 && rgRatio <= 1.54 && rbRatio >= 1.14 && rbRatio <= 2.20 && gbRatio >= 1.01 && gbRatio <= 1.65;
+    const colorOk = !monoInfo.isMonochrome && labOk && rgbRatioOk;
+    addRule(
+      'UNNATURAL_COLOR',
+      colorOk,
+      monoInfo.isMonochrome
+        ? 'Black & White / Grayscale'
+        : `Lab(${cheekLab.a.toFixed(0)},${cheekLab.b.toFixed(0)}) · R/B ${rbRatio.toFixed(2)}`,
+      'Natural color (Lab a:4–28, b:4–38)',
+      !monoInfo.isMonochrome
+    );
 
     // 13. Hot Spots
     addRule('HOT_SPOTS', hotFrac <= 0.012, `${(hotFrac * 100).toFixed(2)}% glare`, '≤ 1.20%');
 
-    // Step D: Exact 630x810 Auto-Crop (handles 1:1, 4:3, 16:9, 3:4 cleanly without stretching!)
-    const targetHeadRatio = clamp(0.812 * adj.zoomAdjust, 0.72, 0.88);
-    let cropH = headHPx / targetHeadRatio;
+    // Canonical 1..19 official Passport Seva order
+    const ORDER = [
+      'MIN_RESOLUTION', 'IMAGE_RATIO', 'FACE_LENGTH_RATIO', 'FACE_WIDTH_RATIO',
+      'HORIZONTAL_POSITION', 'VERTICAL_POSITION', 'NON_UNIFORM_BG', 'TILTED_FACE',
+      'BAD_EXPOSURE', 'BAD_LIGHTING', 'LOW_DYNAMIC', 'UNNATURAL_COLOR',
+      'HOT_SPOTS', 'RED_EYES', 'MOUTH_OPEN', 'EYE_CLOSED',
+      'NON_FRONTAL', 'GLASSES_REFLECTION', 'BLURRED',
+    ];
+    ruleChecks.sort((a, b) => ORDER.indexOf(a.code) - ORDER.indexOf(b.code));
+
+    return {
+      numFaces: 1,
+      ruleChecks,
+      monoInfo,
+      lms,
+      catMask,
+      bgConfFull,
+      guides: { crownY: crownTopY, crownP10Y, chinY, eyeY: eyeMidY, eyeX: eyeMidX },
+      metrics: {
+        headHeightPct: Number(headHeightP10Pct.toFixed(1)),
+        headHeightTopPct: Number(headHeightTopPct.toFixed(1)),
+        headPctRounded,
+        ofiqTH: Number(ofiqTH.toFixed(3)),
+        faceWidthPct: Number((faceWidthRatio * 100).toFixed(1)),
+        faceAreaRatio: Number(faceAreaRatio.toFixed(3)),
+        centerOffsetPct: Number(centerOffsetPct.toFixed(2)),
+        eyeFromBotPct: Number(eyeFromBotPct.toFixed(1)),
+        crownTopY: Math.round(crownTopY),
+        crownP10Y: Math.round(crownP10Y),
+        eyeRollDeg: Number(eyeRollDeg.toFixed(2)),
+        yawDeg: Number(yawDeg.toFixed(1)),
+        pitchDeg: Number(pitchDeg.toFixed(1)),
+        gazeMax: Number(gazeMax.toFixed(2)),
+        ipdPx: Number(ipdPx.toFixed(1)),
+        lapVar: Number(lapVar.toFixed(1)),
+        eyeLapVar: Number(eyeSharp.lapVar.toFixed(1)),
+        skinMeanL: Number(skinMean.toFixed(1)),
+        skinStd: Number(skinStd.toFixed(1)),
+        shannonEntropy: Number(shannonEntropy.toFixed(2)),
+        fgRange: Number(fgRange.toFixed(1)),
+        leftCheek: Number(leftCheekBox.meanL.toFixed(1)),
+        rightCheek: Number(rightCheekBox.meanL.toFixed(1)),
+        histIntersection: Number(histInt.toFixed(2)),
+        skinMeanRgb: [cheekR, cheekG, cheekB],
+        cheekLabA: Number(cheekLab.a.toFixed(1)),
+        cheekLabB: Number(cheekLab.b.toFixed(1)),
+        rgRatio: Number(rgRatio.toFixed(2)),
+        rbRatio: Number(rbRatio.toFixed(2)),
+        hotspotPct: Number((hotFrac * 100).toFixed(2)),
+        redEyeFrac,
+        bgMeanRgb: [Math.round(meanR), Math.round(meanG), Math.round(meanB)],
+        bgStd: Number(bgStd.toFixed(1)),
+        haloMean: Math.round(haloMean),
+        bottomContinuity: Number(bottomContinuity.toFixed(2)),
+        kb: Number(kb.toFixed(1)),
+        width: fW,
+        height: fH,
+      },
+    };
+  }
+
+  /**
+   * Stage 0 Raw Upload Audit ("Check As-Is" mode) — NEVER crops, resizes, whitens, or re-encodes!
+   * Mirrors photopass.ai/check PLUS all 19 official Passport Seva + OFIQ rules on the exact uploaded file.
+   */
+  async auditUploadedAsIs(sourceCanvas, rawBytes, origFilename, origWidth, origHeight) {
+    const rawAudit = auditRawUploadedBytes(rawBytes, origFilename, origWidth, origHeight);
+    const evalRes = this.evaluateCanvas(sourceCanvas, {
+      fileMeta: {
+        width: rawAudit.width,
+        height: rawAudit.height,
+        kb: rawAudit.kb,
+        baselineOk: rawAudit.baselineOk,
+        chOk: rawAudit.chOk,
+        orientOk: rawAudit.orientOk,
+        format: rawAudit.forensic.format,
+      },
+      srcResOk: true, // checked via exact 630x810 dims in As-Is mode
+      strictExportBg: true,
+    });
+
+    const failedRuleCodes = evalRes.ruleChecks.filter((c) => !c.passed).map((c) => c.code);
+    const failedBinaryCodes = rawAudit.checks.filter((c) => !c.passed).map((c) => c.code);
+    const allFailedCodes = [...new Set([...failedRuleCodes, ...failedBinaryCodes])];
+    const fixableFailedCodes = evalRes.ruleChecks.filter((c) => !c.passed && c.fixable).map((c) => c.code);
+    const unfixableFailedCodes = evalRes.ruleChecks.filter((c) => !c.passed && !c.fixable).map((c) => c.code);
+    const passed = allFailedCodes.length === 0;
+
+    return {
+      mode: 'check',
+      passed,
+      status: passed ? 'PASS' : 'FAIL',
+      failedCodes: allFailedCodes,
+      failedRuleCodes,
+      fixableFailedCodes,
+      unfixableFailedCodes,
+      ruleChecks: evalRes.ruleChecks,
+      binaryChecks: rawAudit.checks,
+      metrics: { ...evalRes.metrics, dpi: rawAudit.forensic.xDpi ?? 0 },
+      guides: evalRes.guides,
+      rawSummary: {
+        failedCount: failedRuleCodes.length,
+        failedLabels: evalRes.ruleChecks.filter((c) => !c.passed).map((c) => `${c.label} (${c.measured})`),
+      },
+      exportResult: null,
+      rawCropCanvas: sourceCanvas,
+      finalCanvas: sourceCanvas,
+      adjustments: { ...DEFAULT_ADJUSTMENTS },
+    };
+  }
+
+  /**
+   * Compute deterministic Auto-Fix adjustments from a failed analysis result.
+   * Uses real measured deltas (never no-op resets) and dampens pass-2 shadowFill to prevent overshoot.
+   */
+  computeAutoFix(lastResult, currentAdj, targetCode = null) {
+    const next = { ...DEFAULT_ADJUSTMENTS, ...currentAdj };
+    if (!lastResult || !lastResult.metrics) return next;
+    const m = lastResult.metrics;
+    const failed = new Set(lastResult.failedCodes || []);
+    const shouldFix = (code) => (targetCode ? targetCode === code : failed.has(code));
+
+    // 1. Tilted Face (only if <= 14 deg)
+    if (shouldFix('TILTED_FACE') && Math.abs(m.eyeRollDeg) <= 14.0) {
+      next.rotateDeg = Number(clamp((currentAdj.rotateDeg || 0) - m.eyeRollDeg, -14, 14).toFixed(1));
+    }
+
+    // 2. Unnatural Color (auto white-balance targeting neutral daylight cheek ratios R/G~1.24, B/G~0.74)
+    if (shouldFix('UNNATURAL_COLOR') && m.skinMeanRgb) {
+      const [sr, sg, sb] = m.skinMeanRgb;
+      const prevGains = currentAdj.wbGains || [1, 1, 1];
+      const targetR = sg * 1.24;
+      const targetB = sg * 0.74;
+      const rg = clamp(targetR / Math.max(1, sr), 0.65, 1.85);
+      const gg = 1.0;
+      const bg = clamp(targetB / Math.max(1, sb), 0.60, 2.35);
+      const lumBefore = 0.299 * sr + 0.587 * sg + 0.114 * sb;
+      const lumAfter = 0.299 * sr * rg + 0.587 * sg * gg + 0.114 * sb * bg;
+      const norm = lumBefore / Math.max(1, lumAfter);
+      next.wbGains = [
+        Number((prevGains[0] * rg * norm).toFixed(4)),
+        Number((prevGains[1] * gg * norm).toFixed(4)),
+        Number((prevGains[2] * bg * norm).toFixed(4)),
+      ];
+      next.warmth = 0;
+    }
+
+    // 3. Bad Exposure (gentle bounded gamma lift/drop so darker skin is never bleached)
+    if (shouldFix('BAD_EXPOSURE')) {
+      const curL = Math.max(18, m.skinMeanL || 128);
+      const targetL = curL < 95 ? 128 : curL > 185 ? 152 : 134;
+      const reqGamma = Math.log(targetL / 255) / Math.log(curL / 255);
+      const deltaExp = -42 * Math.log2(clamp(reqGamma, 0.35, 2.3));
+      next.exposure = Math.round(clamp((currentAdj.exposure || 0) + deltaExp, -40, 60));
+    }
+
+    // 4. Bad Lighting (dampened bounce-reflector fill on darker cheek)
+    if (shouldFix('BAD_LIGHTING') && m.leftCheek && m.rightCheek) {
+      const leftDarker = m.leftCheek < m.rightCheek;
+      const ratio = Math.max(m.leftCheek, m.rightCheek) / Math.max(15, Math.min(m.leftCheek, m.rightCheek));
+      const damp = Math.abs(currentAdj.shadowFill || 0) > 1 ? 0.75 : 1.0;
+      const delta = clamp(((ratio - 1) / 0.65) * 60 * damp, 14, 60);
+      next.shadowFill = Math.round(clamp((currentAdj.shadowFill || 0) + (leftDarker ? delta : -delta), -60, 60));
+    }
+
+    // 5. Low Dynamic (stretch contrast into healthy fgRange >= 135)
+    if (shouldFix('LOW_DYNAMIC')) {
+      const curRange = Math.max(20, m.fgRange || 80);
+      const neededMult = clamp(150 / curRange, 1.25, 2.2);
+      const deltaContrast = ((neededMult - 1) / 2.1) * 100;
+      next.contrast = Math.round(clamp((currentAdj.contrast || 0) + deltaContrast, -30, 60));
+    }
+
+    // 6. Hot Spots (smooth eye-protected highlight recovery)
+    if (shouldFix('HOT_SPOTS')) {
+      next.highlightRecovery = Math.max(currentAdj.highlightRecovery || 0, 88);
+    }
+
+    // 7. Red Eyes (targeted iris pupil neutralizer)
+    if (shouldFix('RED_EYES')) {
+      next.fixRedEyes = true;
+    }
+
+    // 8. Non Uniform Background
+    if (shouldFix('NON_UNIFORM_BG')) {
+      next.cleanBackground = true;
+      next.edgeTightness = Math.max(currentAdj.edgeTightness ?? 58, 66);
+    }
+
+    // 9. Framing / Ratio / Position rules -> real delta adjustment toward 82.4% target!
+    if (shouldFix('FACE_LENGTH_RATIO') && m.headHeightPct > 10) {
+      const ratio = 82.4 / m.headHeightPct;
+      next.zoomAdjust = Number(clamp((currentAdj.zoomAdjust || 1.0) * ratio, 0.85, 1.15).toFixed(3));
+    } else if (shouldFix('FACE_WIDTH_RATIO') || shouldFix('IMAGE_RATIO')) {
+      next.zoomAdjust = 1.0;
+    }
+    if (shouldFix('HORIZONTAL_POSITION')) {
+      next.nudgeX = 0.0;
+    }
+    if (shouldFix('VERTICAL_POSITION')) {
+      next.nudgeY = 0.0;
+    }
+
+    return next;
+  }
+
+  /**
+   * Full Deterministic Stage-0 + Stage-1 Prepare & Closed-Loop 19-Rule Verification Pipeline.
+   */
+  async processPhoto(sourceCanvas, options = {}) {
+    const adj = { ...DEFAULT_ADJUSTMENTS, ...options };
+    const filename = options.filename || 'passport_photo.jpg';
+    const rawBytes = options.rawBytes || null;
+    const origFilename = options.origFilename || filename;
+    const origWidth = options.origWidth || sourceCanvas.width;
+    const origHeight = options.origHeight || sourceCanvas.height;
+
+    // Stage 0 quick summary of the untouched uploaded photo (so UI NEVER hides what was wrong with the upload!)
+    let rawDiagnosis = null;
+    if (rawBytes) {
+      const rawAudit = auditRawUploadedBytes(rawBytes, origFilename, origWidth, origHeight);
+      const rawIssues = [];
+      if (!rawAudit.dimExact) rawIssues.push(`Dimensions ${rawAudit.width}×${rawAudit.height} (expected 630×810)`);
+      if (!rawAudit.baselineOk) rawIssues.push(`Format ${rawAudit.forensic.format} (expected baseline JPG)`);
+      if (!rawAudit.sizeOk) rawIssues.push(`File size ${rawAudit.kb.toFixed(1)} KB (expected 10–250 KB)`);
+      if (!rawAudit.orientOk) rawIssues.push(`EXIF orientation tag=${rawAudit.forensic.exifOrientation}`);
+      rawDiagnosis = { rawAudit, rawIssues, rawHeadPct: null, rawBgFailed: false };
+    }
+
+    // Check monochrome BEFORE any white-balance adjustment can ever fake-tint a B&W photo!
+    const origCtx = sourceCanvas.getContext('2d', { willReadFrequently: true });
+    const origRgba = origCtx.getImageData(0, 0, sourceCanvas.width, sourceCanvas.height).data;
+    const origSeg = this.runSegmentation(sourceCanvas);
+    const origCat = resampleCategoryNearest(origSeg.catCopy, origSeg.cw, origSeg.ch, sourceCanvas.width, sourceCanvas.height);
+    const origMono = detectMonochrome(origRgba, origCat, sourceCanvas.width, sourceCanvas.height);
+
+    // Also compute original untouched head size for transparent Stage-0 diagnosis banner
+    if (rawDiagnosis) {
+      const origFace = this.faceLandmarker.detect(sourceCanvas);
+      if (origFace.faceLandmarks && origFace.faceLandmarks.length === 1) {
+        const ol = origFace.faceLandmarks[0];
+        const ow = sourceCanvas.width, oh = sourceCanvas.height;
+        let ox0 = Infinity, ox1 = -Infinity;
+        for (const lm of ol) {
+          const px = lm.x * ow;
+          if (px < ox0) ox0 = px; if (px > ox1) ox1 = px;
+        }
+        const origBgConf = resampleFloatMaskBilinear(origSeg.bgConfCopy, origSeg.cw, origSeg.ch, ow, oh);
+        const { crownP10Y } = measureDualCrown(origCat, origBgConf, ow, oh, ox0, ox1, ol[10].y * oh, ol[152].y * oh);
+        const rawHead = Math.round(((ol[152].y * oh - crownP10Y) / oh) * 100);
+        rawDiagnosis.rawHeadPct = rawHead;
+        if (rawHead < 80 || rawHead > 85) {
+          rawDiagnosis.rawIssues.push(`Head size ${rawHead}% (expected 80–85%)`);
+        }
+      }
+    }
+
+    // Step A: Apply rotation first if requested (straightens horizon before landmarks/crop)
+    let workCanvas = Math.abs(adj.rotateDeg) >= 0.05 ? rotateCanvasClean(sourceCanvas, adj.rotateDeg) : sourceCanvas;
+
+    // Step B: Geometry hints for shadowFill / highlightRecovery / contrast / fixRedEyes
+    let preHints = null;
+    if (
+      Math.abs(adj.shadowFill) > 0.5 ||
+      adj.highlightRecovery > 0.5 ||
+      Math.abs(adj.contrast) > 0.5 ||
+      adj.fixRedEyes
+    ) {
+      const preFace = this.faceLandmarker.detect(workCanvas);
+      if (preFace.faceLandmarks && preFace.faceLandmarks.length === 1) {
+        const pl = preFace.faceLandmarks[0];
+        const pw = workCanvas.width, ph = workCanvas.height;
+        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+        for (const lm of pl) {
+          const px = lm.x * pw, py = lm.y * ph;
+          if (px < x0) x0 = px; if (px > x1) x1 = px;
+          if (py < y0) y0 = py; if (py > y1) y1 = py;
+        }
+        const pctx = workCanvas.getContext('2d', { willReadFrequently: true });
+        const samplePt = (idx) => {
+          const cx = clamp(Math.round(pl[idx].x * pw), 4, pw - 5);
+          const cy = clamp(Math.round(pl[idx].y * ph), 4, ph - 5);
+          const d = pctx.getImageData(cx - 4, cy - 4, 9, 9).data;
+          let rr = 0, gg = 0, bb = 0, c = 0;
+          for (let i = 0; i < d.length; i += 4) { rr += d[i]; gg += d[i + 1]; bb += d[i + 2]; c++; }
+          return [rr / c, gg / c, bb / c];
+        };
+        const c1 = samplePt(50), c2 = samplePt(280);
+        const leX = (pl[33].x + pl[133].x) * 0.5 * pw;
+        const leY = (pl[33].y + pl[133].y) * 0.5 * ph;
+        const reX = (pl[362].x + pl[263].x) * 0.5 * pw;
+        const reY = (pl[362].y + pl[263].y) * 0.5 * ph;
+        const ipdPx = Math.hypot(reX - leX, reY - leY);
+        const mouthX = 0.5 * (pl[61].x + pl[291].x) * pw;
+        const mouthY = 0.5 * (pl[13].y + pl[14].y) * ph;
+        const skinRefRgb = [(c1[0] + c2[0]) * 0.5, (c1[1] + c2[1]) * 0.5, (c1[2] + c2[2]) * 0.5];
+        const skinPivot = clamp(0.299 * skinRefRgb[0] + 0.587 * skinRefRgb[1] + 0.114 * skinRefRgb[2], 96, 156);
+
+        preHints = {
+          noseX: pl[1].x * pw,
+          faceW: x1 - x0,
+          ipdPx,
+          skinPivot,
+          faceBounds: { x0: Math.max(0, x0), y0: Math.max(0, y0 - (y1 - y0) * 0.12), x1: Math.min(pw, x1), y1: Math.min(ph, y1) },
+          // Strictly protect BOTH eyes & mouth from highlight recovery so sclera is NEVER tinted!
+          protectedOvals: [
+            { cx: leX, cy: leY, rx: ipdPx * 0.30, ry: ipdPx * 0.20 },
+            { cx: reX, cy: reY, rx: ipdPx * 0.30, ry: ipdPx * 0.20 },
+            { cx: mouthX, cy: mouthY, rx: ipdPx * 0.42, ry: ipdPx * 0.20 },
+          ],
+          skinRefRgb,
+          irisCenters: pl.length > 473 ? [[pl[468].x * pw, pl[468].y * ph], [pl[473].x * pw, pl[473].y * ph]] : [],
+        };
+      }
+    }
+
+    // Apply deterministic non-generative photographic adjustments
+    workCanvas = applyPhotographicAdjustments(workCanvas, adj, preHints);
+
+    const w = workCanvas.width;
+    const h = workCanvas.height;
+
+    // Step C: Detect Face & Landmarks on adjusted source for exact 82.5% Dual-Crown Crop
+    const faceRes = this.faceLandmarker.detect(workCanvas);
+    const numFaces = faceRes.faceLandmarks ? faceRes.faceLandmarks.length : 0;
+
+    if (numFaces !== 1) {
+      const code = numFaces === 0 ? 'NO_FACE_DETECTED' : 'MULTIPLE_FACES';
+      return {
+        mode: 'prepare',
+        passed: false,
+        status: 'FAIL',
+        failedCodes: [code],
+        fixableFailedCodes: [],
+        unfixableFailedCodes: [code],
+        ruleChecks: [
+          {
+            code,
+            label: RULE_META[code].name,
+            fixable: false,
+            passed: false,
+            measured: `${numFaces} faces found`,
+            expected: 'Exactly 1 frontal face',
+          },
+        ],
+        binaryChecks: [],
+        metrics: { numFaces, sourceSize: [w, h] },
+        rawDiagnosis,
+        exportResult: null,
+        rawCropCanvas: null,
+        finalCanvas: null,
+        guides: null,
+        adjustments: adj,
+      };
+    }
+
+    const lms = faceRes.faceLandmarks[0];
+    const seg = this.runSegmentation(workCanvas);
+    const catMask = resampleCategoryNearest(seg.catCopy, seg.cw, seg.ch, w, h);
+    const bgConfFull = resampleFloatMaskBilinear(seg.bgConfCopy, seg.cw, seg.ch, w, h);
+
+    let faceMinX = Infinity, faceMaxX = -Infinity, faceMinY = Infinity, faceMaxY = -Infinity;
+    for (const lm of lms) {
+      const px = lm.x * w, py = lm.y * h;
+      if (px < faceMinX) faceMinX = px; if (px > faceMaxX) faceMaxX = px;
+      if (py < faceMinY) faceMinY = py; if (py > faceMaxY) faceMaxY = py;
+    }
+    const chinY = lms[152].y * h;
+    const foreheadY = lms[10].y * h;
+    const leX = (lms[33].x + lms[133].x) * 0.5 * w;
+    const leY = (lms[33].y + lms[133].y) * 0.5 * h;
+    const reX = (lms[362].x + lms[263].x) * 0.5 * w;
+    const reY = (lms[362].y + lms[263].y) * 0.5 * h;
+    const eyeMidX = 0.5 * (leX + reX);
+    const ipdPx = Math.hypot(reX - leX, reY - leY);
+
+    const { crownTopY, crownP10Y } = measureDualCrown(catMask, bgConfFull, w, h, faceMinX, faceMaxX, foreheadY, chinY);
+    const headHP10 = Math.max(1, chinY - crownP10Y);
+    const sourceCrownClipped = crownTopY <= Math.max(2, h * 0.005);
+
+    // Source Resolution Floor (allows 600x600 pharmacy photos with IED ~105px, blocks tiny 240x320 upscale traps!)
+    const neededCropH = headHP10 / 0.824;
+    const neededCropW = neededCropH * (TARGET_W / TARGET_H);
+    const srcResOk = neededCropH >= 410 && neededCropW >= 315 && Math.min(w, h) >= 420 && ipdPx >= 82;
+
+    // Step D: Exact 630x810 Dual-Crown Auto-Crop targeting 82.4% (dead-center of 80-85% for BOTH Passport Seva & PhotoPass!)
+    let targetHeadRatio = clamp(0.824 * adj.zoomAdjust, 0.74, 0.88);
+    let cropH = headHP10 / targetHeadRatio;
     let cropW = cropH * (TARGET_W / TARGET_H);
-    let cropTop = crownY - cropH * (0.05 + adj.nudgeY);
+
+    // Place crownP10Y at ~6.2% from top, while guaranteeing topmost hair curl stays >= 3.0% from top!
+    let cropTop = Math.min(crownP10Y - cropH * (0.062 + adj.nudgeY), crownTopY - cropH * (0.032 + adj.nudgeY));
     const centerX = 0.5 * eyeMidX + 0.5 * (0.5 * (faceMinX + faceMaxX));
     let cropLeft = centerX - cropW * (0.5 - adj.nudgeX);
 
+    // Prevent bottom white-band padding: if crop extends past bottom edge, shift up safely or tighten slightly inside 80-85%
     if (cropTop + cropH > h) {
       const overflow = cropTop + cropH - h;
-      const maxUpShift = Math.max(0, crownY - cropTop - cropH * 0.025);
+      const maxUpShift = Math.max(0, crownTopY - cropTop - cropH * 0.025);
       cropTop -= Math.min(overflow, maxUpShift);
     }
+    if (cropTop + cropH > h && adj.zoomAdjust === 1.0) {
+      // Try tightening slightly up to 84.5% to stay inside source pixels without inventing white padding
+      const maxTightH = h - Math.max(0, crownTopY - h * 0.025);
+      const tightRatio = headHP10 / Math.max(1, maxTightH);
+      if (tightRatio >= 0.805 && tightRatio <= 0.848) {
+        targetHeadRatio = tightRatio;
+        cropH = headHP10 / targetHeadRatio;
+        cropW = cropH * (TARGET_W / TARGET_H);
+        cropTop = Math.max(0, h - cropH);
+        cropLeft = centerX - cropW * (0.5 - adj.nudgeX);
+      }
+    }
+
+    // Detect if source is STILL too tightly cropped (would paste stark white bands over foreground torso/hair!)
+    let bottomHasFg = false;
+    for (let x = Math.floor(w * 0.25); x < Math.ceil(w * 0.75); x++) {
+      if (catMask[(h - 1) * w + x] !== 0) { bottomHasFg = true; break; }
+    }
+    const bottomOobPad = (cropTop + cropH - h) / cropH;
+    const topOobPad = -cropTop / cropH;
+    const cropOutOfBounds = (bottomHasFg && bottomOobPad > 0.025) || (sourceCrownClipped && topOobPad > 0.01);
 
     const rawCropCanvas = document.createElement('canvas');
     rawCropCanvas.width = TARGET_W;
@@ -1156,7 +1837,10 @@ export class PassportStudioEngine {
       rawCtx.drawImage(workCanvas, sx0, sy0, sx1 - sx0, sy1 - sy0, dx0, dy0, dw, dh);
     }
 
-    // Step E: Second-Pass High-Res Multiclass Pure White Background Matting (0% face alteration!)
+    // Step E: Second-Pass High-Res Multiclass Pure White Background Matting
+    //  - 0% alteration to facial skin pixels
+    //  - Protects bald scalp dome & lower-center torso/white shirt from floating-head erasure
+    //  - Clean hair-edge decontamination so un-eroded border & 1..5px halo stay spotless!
     const finalCanvas = document.createElement('canvas');
     finalCanvas.width = TARGET_W;
     finalCanvas.height = TARGET_H;
@@ -1165,18 +1849,19 @@ export class PassportStudioEngine {
 
     if (adj.cleanBackground) {
       const cropSeg = this.runSegmentation(rawCropCanvas);
-      const bgConfFull = resampleFloatMaskBilinear(cropSeg.bgConfCopy, cropSeg.cw, cropSeg.ch, TARGET_W, TARGET_H);
-      const faceConfFull = resampleFloatMaskBilinear(cropSeg.faceConfCopy, cropSeg.cw, cropSeg.ch, TARGET_W, TARGET_H);
+      const bgConfCrop = resampleFloatMaskBilinear(cropSeg.bgConfCopy, cropSeg.cw, cropSeg.ch, TARGET_W, TARGET_H);
+      const faceConfCrop = resampleFloatMaskBilinear(cropSeg.faceConfCopy, cropSeg.cw, cropSeg.ch, TARGET_W, TARGET_H);
+      const cropCat = resampleCategoryNearest(cropSeg.catCopy, cropSeg.cw, cropSeg.ch, TARGET_W, TARGET_H);
 
-      // edgeTightness 0..100 maps low cutoff from 0.36 to 0.56
-      const lowCut = 0.36 + (clamp(adj.edgeTightness ?? 50, 0, 100) / 100) * 0.16;
-      const span = 0.30;
+      // Protect face + interior of torso (clothes class 4) from being eaten on light shirts
+      const lowCut = 0.36 + (clamp(adj.edgeTightness ?? 58, 0, 100) / 100) * 0.18;
+      const span = 0.28;
       const rawFgAlpha = new Float32Array(TARGET_W * TARGET_H);
       for (let i = 0; i < rawFgAlpha.length; i++) {
-        if (faceConfFull[i] > 0.30) {
+        if (faceConfCrop[i] > 0.28) {
           rawFgAlpha[i] = 1.0;
         } else {
-          const fg = 1.0 - bgConfFull[i];
+          const fg = 1.0 - bgConfCrop[i];
           const t = clamp((fg - lowCut) / span, 0, 1);
           rawFgAlpha[i] = t * t * (3 - 2 * t);
         }
@@ -1185,11 +1870,12 @@ export class PassportStudioEngine {
       const outImg = finalCtx.getImageData(0, 0, TARGET_W, TARGET_H);
       const d = outImg.data;
       for (let i = 0, p = 0; i < smoothAlpha.length; i++, p += 4) {
-        const a = faceConfFull[i] > 0.30 ? 1.0 : smoothAlpha[i];
-        if (a <= 0.03) {
+        const a = faceConfCrop[i] > 0.28 ? 1.0 : smoothAlpha[i];
+        if (a <= 0.05) {
           d[p] = 255; d[p + 1] = 255; d[p + 2] = 255; d[p + 3] = 255;
         } else if (a < 0.995) {
-          const effA = a * a * 0.35 + a * 0.65;
+          // Slight power curve cleans semi-transparent wall fringe around curly hair cleanly to white
+          const effA = cropCat[i] === 0 ? a * a * 0.65 + a * 0.35 : a * a * 0.35 + a * 0.65;
           d[p] = Math.round(d[p] * effA + 255 * (1 - effA));
           d[p + 1] = Math.round(d[p + 1] * effA + 255 * (1 - effA));
           d[p + 2] = Math.round(d[p + 2] * effA + 255 * (1 - effA));
@@ -1199,18 +1885,20 @@ export class PassportStudioEngine {
       finalCtx.putImageData(outImg, 0, 0);
     }
 
-    // Step F: Encode Verified Baseline JPEG (457 DPI, 108-192 KB)
+    // Step F: Encode Verified Baseline JPEG (457 DPI, crisp KB sweet spot <= 198 KB)
     const exportResult = await encodeVerifiedJpeg(finalCanvas, {
       dpi: DIGITAL_DPI,
-      minKB: 108,
+      minKB: 105,
+      hardMinKB: 35,
       maxKB: 192,
-      idealKB: 150,
+      hardMaxKB: 240,
+      idealKB: 148,
       expectedWidth: TARGET_W,
       expectedHeight: TARGET_H,
       filename,
     });
 
-    // Step G: Post-Export Closed-Loop Audit on ACTUAL Compressed JPEG Blob!
+    // Step G: FULL CLOSED-LOOP RE-AUDIT OF ALL 19 RULES ON THE ACTUAL FINAL COMPRESSED 630×810 JPEG BLOB!
     const verifyBmp = await createImageBitmap(exportResult.blob);
     const verifyCanvas = document.createElement('canvas');
     verifyCanvas.width = verifyBmp.width;
@@ -1219,149 +1907,45 @@ export class PassportStudioEngine {
     vCtx.drawImage(verifyBmp, 0, 0);
     verifyBmp.close();
 
-    const vData = vCtx.getImageData(0, 0, TARGET_W, TARGET_H).data;
-    const vGray = rgbToGrayFloat(vData, TARGET_W, TARGET_H);
-    const vFace = this.faceLandmarker.detect(verifyCanvas);
-    const vSeg = this.runSegmentation(verifyCanvas);
-    const vCat = resampleCategoryNearest(vSeg.catCopy, vSeg.cw, vSeg.ch, TARGET_W, TARGET_H);
+    const finalAudit = this.evaluateCanvas(verifyCanvas, {
+      fileMeta: {
+        width: exportResult.forensic.width,
+        height: exportResult.forensic.height,
+        kb: exportResult.forensic.kb,
+        baselineOk: exportResult.forensic.isBaselineSof0 && !exportResult.forensic.isProgressiveSof2 && exportResult.forensic.validSoi && exportResult.forensic.validEoi,
+        chOk: exportResult.forensic.components === 3,
+        orientOk: !exportResult.forensic.hasExifApp1,
+        format: 'JPEG',
+      },
+      srcResOk,
+      sourceMonochrome: origMono.isMonochrome,
+      sourceCrownClipped,
+      cropOutOfBounds,
+      strictExportBg: true,
+    });
 
-    let outHeadPct = 0, outFaceWidth = 0, outCenterOffset = 100, outEyeFromBotPct = 0;
-    let outCrownY = 0, outChinY = 0, outEyeY = 0, outEyeX = TARGET_W / 2;
-
-    if (vFace.faceLandmarks && vFace.faceLandmarks.length === 1) {
-      const vl = vFace.faceLandmarks[0];
-      let vx0 = Infinity, vx1 = -Infinity;
-      for (const lm of vl) {
-        const px = lm.x * TARGET_W;
-        if (px < vx0) vx0 = px; if (px > vx1) vx1 = px;
-      }
-      const vfw = vx1 - vx0;
-      outChinY = vl[152].y * TARGET_H;
-      outEyeX = ((vl[33].x + vl[133].x + vl[362].x + vl[263].x) * 0.25) * TARGET_W;
-      outEyeY = ((vl[33].y + vl[133].y + vl[362].y + vl[263].y) * 0.25) * TARGET_H;
-
-      const bx0 = clamp(Math.floor(vx0 - vfw * 0.25), 0, TARGET_W - 1);
-      const bx1 = clamp(Math.ceil(vx1 + vfw * 0.25), bx0 + 1, TARGET_W);
-      const minPx = Math.max(6, Math.floor(vfw * 0.06));
-      outCrownY = Math.max(0, vl[10].y * TARGET_H - (outChinY - vl[10].y * TARGET_H) * 0.25);
-      for (let y = 0; y < TARGET_H; y++) {
-        let rc = 0;
-        const off = y * TARGET_W;
-        for (let x = bx0; x < bx1; x++) {
-          if (vCat[off + x] === 1 || vCat[off + x] === 3) rc++;
-        }
-        if (rc >= minPx) { outCrownY = y; break; }
-      }
-      outHeadPct = ((outChinY - outCrownY) / TARGET_H) * 100;
-      outFaceWidth = vfw / TARGET_W;
-      outCenterOffset = Math.abs(outEyeX / TARGET_W - 0.5) * 100;
-      outEyeFromBotPct = ((TARGET_H - outEyeY) / TARGET_H) * 100;
-    }
-
-    // Complete remaining 7 of the 19 official rules on final compressed output!
-    const dimExact = exportResult.forensic.width === TARGET_W && exportResult.forensic.height === TARGET_H;
-    const sizeOk = exportResult.forensic.kb >= 100 && exportResult.forensic.kb <= 198;
-    addRule(
-      'MIN_RESOLUTION',
-      srcResOk && dimExact && sizeOk && exportResult.forensic.components === 3,
-      srcResOk ? `${exportResult.forensic.width}×${exportResult.forensic.height} · ${exportResult.forensic.kb.toFixed(1)} KB` : `Source too small (${w}×${h})`,
-      '630×810 color JPG · 100–198 KB'
-    );
-    addRule('IMAGE_RATIO', dimExact, `${exportResult.forensic.width}:${exportResult.forensic.height} (7:9)`, 'Exact 7:9 portrait');
-    addRule('FACE_LENGTH_RATIO', outHeadPct >= 76.0 && outHeadPct <= 86.0, `${outHeadPct.toFixed(1)}% of height`, '80–85% (ICAO target)');
-    addRule('FACE_WIDTH_RATIO', outFaceWidth >= 0.42 && outFaceWidth <= 0.70, `${(outFaceWidth * 100).toFixed(1)}% of width`, '42–70% of width');
-    addRule('HORIZONTAL_POSITION', outCenterOffset <= 3.0, `${outCenterOffset.toFixed(2)}% offset`, 'Centered ≤ 3.0%');
-    addRule(
-      'VERTICAL_POSITION',
-      outEyeFromBotPct >= 42.0 && outEyeFromBotPct <= 62.0 && outCrownY >= 12 && outCrownY <= 95,
-      `Eyes ${outEyeFromBotPct.toFixed(0)}% · Crown ${Math.round(outCrownY)}px`,
-      'Eyes 42–62% · Crown 12–95px'
-    );
-
-    // 7. Non Uniform Background (+ zero hair halo)
-    const bgBin = new Uint8Array(TARGET_W * TARGET_H);
-    const fgBin = new Uint8Array(TARGET_W * TARGET_H);
-    for (let i = 0; i < vCat.length; i++) {
-      if (vCat[i] === 0) bgBin[i] = 1; else fgBin[i] = 1;
-    }
-    const bgEroded = morphBinary(bgBin, TARGET_W, TARGET_H, 4, false);
-    let rSum = 0, gSum = 0, bSum = 0, lSum = 0, lSqSum = 0, pureCnt = 0, bgCnt = 0;
-    for (let i = 0, p = 0; i < bgEroded.length; i++, p += 4) {
-      if (bgEroded[i]) {
-        const r = vData[p], g = vData[p + 1], b = vData[p + 2], lum = vGray[i];
-        rSum += r; gSum += g; bSum += b; lSum += lum; lSqSum += lum * lum;
-        if (lum >= 245) pureCnt++;
-        bgCnt++;
-      }
-    }
-    const meanR = bgCnt ? rSum / bgCnt : 0, meanG = bgCnt ? gSum / bgCnt : 0, meanB = bgCnt ? bSum / bgCnt : 0;
-    const minCh = Math.min(meanR, meanG, meanB);
-    const tintDelta = Math.max(meanR, meanG, meanB) - minCh;
-    const meanL = bgCnt ? lSum / bgCnt : 0;
-    const bgStd = bgCnt ? Math.sqrt(Math.max(0, lSqSum / bgCnt - meanL * meanL)) : 255;
-    const purePct = bgCnt ? (pureCnt / bgCnt) * 100 : 0;
-
-    const ringOuter = morphBinary(fgBin, TARGET_W, TARGET_H, 7, true);
-    const ringInner = morphBinary(fgBin, TARGET_W, TARGET_H, 3, true);
-    const haloVals = [];
-    for (let i = 0; i < ringOuter.length; i++) {
-      if (ringOuter[i] && !ringInner[i] && bgBin[i]) haloVals.push(vGray[i]);
-    }
-    const haloMean = haloVals.length ? haloVals.reduce((a, b) => a + b, 0) / haloVals.length : 255;
-    const haloP10 = haloVals.length ? percentile(haloVals, 10) : 255;
-    const bgOk = minCh >= 248 && tintDelta <= 3.5 && bgStd <= 6.0 && purePct >= 97.0 && haloMean >= 242 && haloP10 >= 225;
-    addRule('NON_UNIFORM_BG', bgOk, `RGB(${Math.round(meanR)},${Math.round(meanG)},${Math.round(meanB)}) · σ=${bgStd.toFixed(1)}`, 'Pure uniform #FFFFFF');
-
-    // Reorder rules cleanly into canonical 1..19 official order
-    const ORDER = [
-      'MIN_RESOLUTION', 'IMAGE_RATIO', 'FACE_LENGTH_RATIO', 'FACE_WIDTH_RATIO',
-      'HORIZONTAL_POSITION', 'VERTICAL_POSITION', 'NON_UNIFORM_BG', 'TILTED_FACE',
-      'BAD_EXPOSURE', 'BAD_LIGHTING', 'LOW_DYNAMIC', 'UNNATURAL_COLOR',
-      'HOT_SPOTS', 'RED_EYES', 'MOUTH_OPEN', 'EYE_CLOSED',
-      'NON_FRONTAL', 'GLASSES_REFLECTION', 'BLURRED',
-    ];
-    ruleChecks.sort((a, b) => ORDER.indexOf(a.code) - ORDER.indexOf(b.code));
-
-    const failedRuleCodes = ruleChecks.filter((c) => !c.passed).map((c) => c.code);
+    const failedRuleCodes = finalAudit.ruleChecks.filter((c) => !c.passed).map((c) => c.code);
     const failedBinaryCodes = exportResult.binaryChecks.filter((c) => !c.passed).map((c) => c.code);
     const allFailedCodes = [...new Set([...failedRuleCodes, ...failedBinaryCodes])];
-    const fixableFailedCodes = failedRuleCodes.filter((c) => FIXABLE_CODES.has(c));
-    const unfixableFailedCodes = allFailedCodes.filter((c) => !FIXABLE_CODES.has(c));
+    const fixableFailedCodes = finalAudit.ruleChecks.filter((c) => !c.passed && c.fixable).map((c) => c.code);
+    const unfixableFailedCodes = allFailedCodes.filter((c) => !fixableFailedCodes.includes(c));
     const passed = allFailedCodes.length === 0;
 
     return {
+      mode: 'prepare',
       passed,
       status: passed ? 'PASS' : 'FAIL',
       failedCodes: allFailedCodes,
       fixableFailedCodes,
       unfixableFailedCodes,
-      ruleChecks,
+      ruleChecks: finalAudit.ruleChecks,
       binaryChecks: exportResult.binaryChecks,
       metrics: {
-        headHeightPct: Number(outHeadPct.toFixed(1)),
-        faceWidthPct: Number((outFaceWidth * 100).toFixed(1)),
-        centerOffsetPct: Number(outCenterOffset.toFixed(2)),
-        eyeFromBotPct: Number(outEyeFromBotPct.toFixed(1)),
-        eyeRollDeg: Number(eyeRollDeg.toFixed(2)),
-        yawDeg: Number(yawDeg.toFixed(1)),
-        pitchDeg: Number(pitchDeg.toFixed(1)),
-        lapVar: Number(lapVar.toFixed(1)),
-        skinMeanL: Number(skinMean.toFixed(1)),
-        skinStd: Number(skinStd.toFixed(1)),
-        fgRange: Number(fgRange.toFixed(1)),
-        leftCheek: Number(leftCheek.toFixed(1)),
-        rightCheek: Number(rightCheek.toFixed(1)),
-        skinMeanRgb: [meanSR, meanSG, meanSB],
-        rgRatio: Number(rgRatio.toFixed(2)),
-        rbRatio: Number(rbRatio.toFixed(2)),
-        hotspotPct: Number((hotFrac * 100).toFixed(2)),
-        redEyeFrac,
-        kb: Number(exportResult.forensic.kb.toFixed(1)),
+        ...finalAudit.metrics,
         dpi: exportResult.forensic.xDpi,
-        width: exportResult.forensic.width,
-        height: exportResult.forensic.height,
       },
-      guides: { crownY: outCrownY, chinY: outChinY, eyeY: outEyeY, eyeX: outEyeX },
+      guides: finalAudit.guides,
+      rawDiagnosis,
       exportResult: passed ? exportResult : null,
       rawCropCanvas,
       finalCanvas,
@@ -1419,7 +2003,9 @@ export class PassportStudioEngine {
     const encoded = await encodeVerifiedJpeg(sheet, {
       dpi: 300,
       minKB: 120,
+      hardMinKB: 50,
       maxKB: 1500,
+      hardMaxKB: 3500,
       idealKB: 420,
       expectedWidth: PRINT_W,
       expectedHeight: PRINT_H,
@@ -1428,8 +2014,13 @@ export class PassportStudioEngine {
     return { canvas: sheet, encoded };
   }
 
+  /**
+   * Robust Signature Formatter (<100 KB GPSP 2.0):
+   * Uses 1st/99th percentile ink bounding box so isolated dust specks never shrink the signature,
+   * and gates `passed` strictly on `encoded.allBinaryPassed`.
+   */
   async formatSignature(file, { inkThreshold = 195, contrastBoost = 1.35, filename = 'signature.jpg' } = {}) {
-    const { canvas: src } = await this.decodeUprightCanvas(file);
+    const { canvas: src } = await this.decodeUploadedFile(file);
     const w = src.width, h = src.height;
     const ctx = src.getContext('2d', { willReadFrequently: true });
     const img = ctx.getImageData(0, 0, w, h);
@@ -1444,15 +2035,15 @@ export class PassportStudioEngine {
     const paperL = percentile(sample, 88);
     const dynThresh = Math.min(inkThreshold, paperL - 26);
 
-    let minX = w, minY = h, maxX = 0, maxY = 0, inkPixels = 0;
+    const inkXs = [];
+    const inkYs = [];
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
         const p = (y * w + x) * 4;
         const lum = 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2];
         if (lum < dynThresh) {
-          if (x < minX) minX = x; if (x > maxX) maxX = x;
-          if (y < minY) minY = y; if (y > maxY) maxY = y;
-          inkPixels++;
+          inkXs.push(x);
+          inkYs.push(y);
           const factor = 1 / contrastBoost;
           d[p] = clamp(Math.round(d[p] * factor), 0, 255);
           d[p + 1] = clamp(Math.round(d[p + 1] * factor), 0, 255);
@@ -1464,8 +2055,17 @@ export class PassportStudioEngine {
       }
     }
     ctx.putImageData(img, 0, 0);
-    if (inkPixels < 40 || maxX <= minX || maxY <= minY) {
+    if (inkXs.length < 40) {
       return { passed: false, error: 'Could not detect clear signature ink on white paper.' };
+    }
+
+    // 1st/99th percentile bounds ignore isolated dust specks near borders
+    const minX = Math.max(0, Math.floor(percentile(inkXs, 0.5)) - 4);
+    const maxX = Math.min(w - 1, Math.ceil(percentile(inkXs, 99.5)) + 4);
+    const minY = Math.max(0, Math.floor(percentile(inkYs, 0.5)) - 4);
+    const maxY = Math.min(h - 1, Math.ceil(percentile(inkYs, 99.5)) + 4);
+    if (maxX <= minX || maxY <= minY) {
+      return { passed: false, error: 'Signature ink area was too small.' };
     }
 
     const inkW = maxX - minX + 1, inkH = maxY - minY + 1;
@@ -1483,13 +2083,20 @@ export class PassportStudioEngine {
 
     const encoded = await encodeVerifiedJpeg(outCanvas, {
       dpi: 300,
-      minKB: 8,
+      minKB: 12,
+      hardMinKB: 5,
       maxKB: 88,
+      hardMaxKB: 95,
       idealKB: 38,
       expectedWidth: outW,
       expectedHeight: outH,
       filename,
     });
-    return { passed: true, canvas: outCanvas, encoded };
+    return {
+      passed: encoded.allBinaryPassed,
+      error: encoded.allBinaryPassed ? null : 'Formatted signature failed binary size/format validation.',
+      canvas: outCanvas,
+      encoded,
+    };
   }
 }
