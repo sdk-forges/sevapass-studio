@@ -1,19 +1,29 @@
 # SevaPass Studio
 
-**100% client-side, deterministic Indian Passport Seva (GPSP 2.0 / ICAO) 630×810 photo studio, raw-byte JPEG verifier, 4×6 print sheet generator, and handwritten signature formatter.**
+**100% client-side, deterministic Indian Passport Seva (GPSP 2.0 / ICAO) `630×810` photo studio, raw-byte JPEG verifier, `4×6` print sheet generator, and handwritten signature formatter.**
 
-No photos ever leave your browser. No generative AI ever alters facial pixels.
+No photos or signatures ever leave your browser. No generative AI ever alters facial pixels.
+
+---
 
 ## Features
 
-- **Exact GPSP 2.0 / ICAO Passport Photo (`630×810` px):**
-  - Strict fail-closed pre-crop screening: rejects eyeglasses, open mouth/smile, head tilt (`>3°`), yaw/pitch, blur/low-res upscaling, uneven cheek shadows, poor exposure, and missing/multiple faces—protecting your 12-attempt Passport Seva limit.
-  - Exact `7:9` (`630×810`) crown-to-chin auto-cropping (`~81%` head coverage) using on-device 478-point `FaceLandmarker` + multiclass hair/skin/clothes segmentation.
-  - Second-pass pure white (`#FFFFFF`) background cleanup with zero hair halo and `0%` alteration to facial pixels.
-  - Pure-JS binary JPEG encoder (`SOF0` baseline DCT, EXIF orientation stripped, `457×457 DPI` JFIF header for `35×45 mm`, binary-searched `108–192 KB` sweet spot, clean ASCII `firstname_lastname.jpg` filename) with closed-loop post-export raw-byte verification.
-  - Interactive **Biometric Guides**, **Before / After Split Slider**, and **4×6 Print Sheet (`1800×1200 @ 300 DPI`, 6× `35×45 mm` photos with cut marks)**.
-- **Handwritten Signature Formatter (`<100 KB` JPEG):** Auto-crops ink bounds, whitens paper to `#FFFFFF`, boosts ink legibility, and exports a verified `420×180` baseline JPEG under `100 KB`.
-- **GPSP 2.0 Portal Guide & Error Decoder:** Quick checklist and plain-English fixes for common Passport Seva upload errors.
+- **Dual Studio Modes (`Prepare & Auto-Fix` vs `Check As-Is`):**
+  - **Prepare & Auto-Fix (`630×810`):** Accepts JPEG, PNG (including transparent RGBA), and WebP uploads; crops to exact `7:9` (`630×810`) using dual crown measurement (`80–85%` PhotoPass.ai 10th-percentile crown-to-chin parity); mats backgrounds cleanly to `#FFFFFF` with zero hair halo; and re-audits all **19 official GPSP 2.0 rules**, **ISO/IEC 29794-5 (OFIQ)** metrics, and **raw exported JPEG bytes** before unlocking downloads.
+  - **Check As-Is (Zero Edits):** Inspects your unmodified uploaded file byte-for-byte against raw JPEG format (`SOF0` baseline), exact dimensions (`630×810`), file size (`10–250 KB`), EXIF orientation, clean ASCII filename, and all 19 biometric/photometric rules—never masking issues hidden behind auto-cropping.
+  - **Original Upload Diagnosis Banner:** Transparently reports issues detected in your raw uploaded file even when Prepare mode auto-fixes them in the downloaded output.
+- **Deterministic Auto-Fix & Manual Studio Sliders:**
+  - 1-click **Auto-Fix All** and per-rule inline **Fix** buttons apply non-generative geometric and tonal corrections (head tilt leveling within ±14°, exposure gamma correction, shadow fill balance, dynamic contrast stretch, white balance, eye-protected highlight recovery, and circular pupil red-eye neutralization) and immediately re-verify on the final JPEG blob.
+  - Unfixable biometric failures (eyeglasses/sunglasses, open mouth/smile, closed eyes, non-frontal gaze/head angle, blur, low source resolution, monochrome images, multiple/missing faces, clipped crown, or extreme tilt) remain strictly blocked with Download disabled to protect your 12-attempt Portal limit.
+- **Closed-Loop Raw-Byte JPEG Encoder:**
+  - Strips all `APP0..APP15` (`EXIF`/`XMP`/`ICC`/`Adobe`) and `COM` segments so stale rotation tags never leak.
+  - Injects a clean 18-byte JFIF header (`457×457 DPI` for `35×45 mm` digital upload; `300×300 DPI` for `4×6` print sheets), guarantees Baseline DCT (`SOF0`), 3-channel sRGB, and binary-searches quality into the portal-safe KB window.
+- **4×6 Print Sheet (`1800×1200 @ 300 DPI`):** Tiles 6× `35×45 mm` (`413×531` px) photos with corner cut marks ready for physical PSK / VFS printing at 100% scale.
+- **Handwritten Signature Formatter (`<100 KB` JPEG):** Auto-crops ink bounds, whitens paper to `#FFFFFF`, deepens ink contrast, and outputs a clean baseline JPEG strictly under `100 KB`.
+- **Shared-Computer Privacy Wipe:** 1-click **Clear Photo** and **Clear Signature** buttons wipe in-memory canvases, raw file byte arrays, and previews immediately after download.
+- **GPSP 2.0 Portal Guide & Error Decoder:** Step-by-step Desktop Chrome checklist and plain-English decoder for Passport Seva upload rejections.
+
+---
 
 ## Quick Start
 
@@ -23,13 +33,27 @@ npm start
 # Open http://localhost:8080 in Desktop Chrome
 ```
 
-## 5-Gate Real-Browser Verification Harness
+---
 
-The `verification/` directory contains a zero-mock real-Chromium verification suite testing 13 golden + adversarial photos (`5 PASS`, `8 FAIL`), independent raw-byte JPEG forensic auditing, independent biometric vision auditing, `4×6` print sheet checks, `SHA-256` bit-for-bit determinism, and visual contact-sheet generation:
+## 5-Gate 4-Layer Real-Browser Verification Harness
+
+The `verification/` directory contains a zero-mock Playwright/Chromium + OpenCV + MediaPipe + raw-byte JPEG verification suite covering **30 cases**:
+- **6 `PASS` cases:** Studio portrait, textured beige wall, iPhone EXIF `Orientation=6`, `600×600` square photo, `16:9` wide PNG, and RGBA transparent PNG (plus `4×6` `300 DPI` print sheet & bit-for-bit `SHA-256` determinism check).
+- **10 `FIXABLE` cases:** Head tilt (`7.5°`), underexposure, side shadow, flat low dynamic range, warm tungsten cast (no false red-eye), forehead hot spots, red eyes, 4-way combo, overexposed bright photo, and cool fluorescent cast—verifying initial `FAIL`, `Auto-Fix All` convergence to `PASS`, and 4-layer oracle approval.
+- **12 `HARD_FAIL` adversarial cases:** Eyeglasses, dark sunglasses, open mouth/smile, Gaussian blur, `240×320` upscale trap, missing face, closed eyes, turned head, B&W monochrome (blocks fake tinting), multiple faces, clipped crown (blocks fake white padding), and `18°` extreme tilt.
+- **Check As-Is & Round-Trip Gates:** Verifies unedited failure diagnosis on raw non-`630×810` uploads -> 1-click transition to Prepare mode -> 4-layer `PASS`, plus round-trip `Check As-Is` verification (`19/19` + `7/7`) on an exported JPEG.
+
+Run the suite:
 
 ```bash
 pip install playwright opencv-python-headless numpy mediapipe pillow
-python3 verification/verify_e2e.py --url http://localhost:8080 --start-cmd "node server.js"
+python3 -u verification/verify_e2e.py --url http://127.0.0.1:8080 --start-cmd "node server.js"
 ```
 
-Outputs are written to `verification/out/report.json` and `verification/out/master_contact_sheet.png`.
+Outputs are written to `verification/out/report.json`, `verification/out/master_contact_sheet.png`, and `verification/out/master_autofix_sheet.png`.
+
+---
+
+## Privacy & Independent Non-Affiliation Disclaimer
+
+All photo processing runs 100% locally in your browser; zero images are uploaded to or stored on any server. **SevaPass Studio** is an independent compliance helper and is not affiliated with, endorsed by, or connected to the Ministry of External Affairs (MEA), Government of India, Passport Seva (GPSP 2.0), TCS, or VFS Global.

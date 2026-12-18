@@ -63,6 +63,7 @@ const els = {
   rawDiagBox: $('raw-diagnosis-box'),
   rawDiagText: $('raw-diagnosis-text'),
   btnSwitchPrepare: $('btn-switch-to-prepare'),
+  btnClearPhoto: $('btn-clear-photo'),
   bioSectionTitle: $('bio-section-title'),
   binSectionTitle: $('bin-section-title'),
 
@@ -125,6 +126,7 @@ const els = {
   sigFilename: $('sig-filename'),
   sigFilenamePreview: $('sig-filename-preview'),
   btnDownloadSig: $('btn-download-sig'),
+  btnClearSig: $('btn-clear-sig'),
   sigStatusMsg: $('sig-status-msg'),
 };
 
@@ -315,6 +317,7 @@ async function renderResult(res, elapsedSec) {
   const hasPreview = Boolean(res.finalCanvas);
   els.dropzone.style.display = hasPreview ? 'none' : 'block';
   els.previewWrap.classList.toggle('visible', hasPreview);
+  els.btnClearPhoto.hidden = !hasPreview;
 
   for (const btn of viewButtons) {
     if (isCheck) {
@@ -631,6 +634,109 @@ async function handlePhotoFile(file) {
   }
 }
 
+function clearPhotoSession() {
+  if (state.busy) return;
+
+  const pctx = els.previewCanvas.getContext('2d');
+  pctx.clearRect(0, 0, els.previewCanvas.width, els.previewCanvas.height);
+  els.previewCanvas.width = TARGET_W;
+  els.previewCanvas.height = TARGET_H;
+
+  const bctx = els.beforeCanvas.getContext('2d');
+  bctx.clearRect(0, 0, els.beforeCanvas.width, els.beforeCanvas.height);
+  els.beforeCanvas.width = TARGET_W;
+  els.beforeCanvas.height = TARGET_H;
+
+  if (state.sourceCanvas) {
+    state.sourceCanvas.width = 0;
+    state.sourceCanvas.height = 0;
+  }
+  if (state.rawBytes) {
+    state.rawBytes.fill(0);
+  }
+
+  state.sourceCanvas = null;
+  state.rawBytes = null;
+  state.origWidth = 0;
+  state.origHeight = 0;
+  state.origFilename = 'passport_photo.jpg';
+  state.lastResult = null;
+  state.printSheetResult = null;
+  state.viewMode = 'digital';
+  state.adj = { ...DEFAULT_ADJUSTMENTS };
+  state.pendingRunLabel = null;
+  state.runSeq += 1;
+
+  els.photoInput.value = '';
+  els.btnClearPhoto.hidden = true;
+  els.dropzone.style.display = '';
+  els.previewWrap.classList.remove('visible');
+  els.photoFrame.classList.remove('print-mode');
+  els.guidesOverlay.classList.remove('visible');
+  els.splitLayer.classList.remove('visible');
+
+  for (const btn of viewButtons) {
+    btn.classList.toggle('active', btn.dataset.view === 'digital');
+    btn.disabled = true;
+  }
+  for (const ctrl of allAdjustmentControls) ctrl.disabled = true;
+  syncSlidersFromState();
+
+  els.auditStatus.dataset.status = 'IDLE';
+  els.auditStatus.dataset.failedCodes = '';
+  els.auditStatus.dataset.fixableOnly = 'false';
+  els.auditStatus.dataset.runSeq = String(state.runSeq);
+
+  els.verdictIcon.textContent = '◎';
+  els.verdictTitle.textContent = 'Upload a photo to verify';
+  els.verdictSub.textContent = 'Audits all 19 official Passport Seva + OFIQ rules and raw JPEG bytes before unlocking download.';
+  els.verdictScore.textContent = '0 / 19';
+  els.bioCount.textContent = '—';
+  els.binCount.textContent = '—';
+  els.telemetryPills.innerHTML = '';
+  els.biometricList.innerHTML = '';
+  els.binaryList.innerHTML = '';
+  els.retakeList.innerHTML = '';
+  els.shaPill.textContent = '';
+  els.captionLatency.textContent = '';
+  els.captionDims.textContent = '630 × 810 px · 35×45 mm';
+  els.rawDiagBox.classList.remove('visible');
+  els.btnSwitchPrepare.classList.remove('visible');
+  els.autofixBar.classList.remove('visible');
+  els.btnAutofixAll.disabled = true;
+  els.retakeBox.classList.remove('visible');
+  els.btnDownloadDigital.disabled = true;
+  els.btnDownloadPrint.disabled = true;
+}
+
+function wireAriaTabs(tabsSelector, activateFn) {
+  const tabs = Array.from(document.querySelectorAll(tabsSelector));
+  const selectTab = (tab, moveFocus = false) => {
+    tabs.forEach((t) => {
+      const active = t === tab;
+      t.classList.toggle('active', active);
+      t.setAttribute('aria-selected', String(active));
+      t.tabIndex = active ? 0 : -1;
+    });
+    activateFn(tab);
+    if (moveFocus) tab.focus();
+  };
+  tabs.forEach((tab, idx) => {
+    tab.addEventListener('click', () => selectTab(tab, false));
+    tab.addEventListener('keydown', (e) => {
+      let nextIdx = null;
+      if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+      else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = tabs.length - 1;
+      if (nextIdx !== null) {
+        e.preventDefault();
+        selectTab(tabs[nextIdx], true);
+      }
+    });
+  });
+}
+
 // ==========================================================================
 // Event Bindings
 // ==========================================================================
@@ -639,27 +745,18 @@ async function handlePhotoFile(file) {
 els.btnModePrepare.addEventListener('click', () => setStudioMode('prepare'));
 els.btnModeCheck.addEventListener('click', () => setStudioMode('check'));
 els.btnSwitchPrepare.addEventListener('click', () => setStudioMode('prepare'));
+els.btnClearPhoto.addEventListener('click', clearPhotoSession);
 
-// Top Mode Tabs
-document.querySelectorAll('.mode-tab').forEach((tab) => {
-  tab.addEventListener('click', () => {
-    const target = tab.dataset.tab;
-    document.querySelectorAll('.mode-tab').forEach((t) => {
-      const active = t === tab;
-      t.classList.toggle('active', active);
-      t.setAttribute('aria-selected', String(active));
-    });
-    document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `panel-${target}`));
-  });
+// Top Mode Tabs (WAI-ARIA roving tabindex + arrow keys)
+wireAriaTabs('.mode-tab', (tab) => {
+  const target = tab.dataset.tab;
+  document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `panel-${target}`));
 });
 
-// Studio Adjustment Sub-Tabs
-document.querySelectorAll('.adj-tab').forEach((tab) => {
-  tab.addEventListener('click', () => {
-    const target = tab.dataset.adjTab;
-    document.querySelectorAll('.adj-tab').forEach((t) => t.classList.toggle('active', t === tab));
-    document.querySelectorAll('.adj-pane').forEach((p) => p.classList.toggle('active', p.id === `adj-pane-${target}`));
-  });
+// Studio Adjustment Sub-Tabs (WAI-ARIA roving tabindex + arrow keys)
+wireAriaTabs('.adj-tab', (tab) => {
+  const target = tab.dataset.adjTab;
+  document.querySelectorAll('.adj-pane').forEach((p) => p.classList.toggle('active', p.id === `adj-pane-${target}`));
 });
 
 // Upload triggers
@@ -796,6 +893,18 @@ els.btnDownloadPrint.addEventListener('click', async () => {
 });
 
 // Signature Tab
+function clearSignatureSession() {
+  const sctx = els.sigCanvas.getContext('2d');
+  sctx.clearRect(0, 0, els.sigCanvas.width, els.sigCanvas.height);
+  state.sigFile = null;
+  state.sigResult = null;
+  els.sigInput.value = '';
+  els.btnDownloadSig.disabled = true;
+  els.sigCaption.textContent = 'Sign with blue or black ballpoint pen on plain white paper, then upload a clear photo.';
+  els.sigStatusMsg.textContent = '';
+  els.btnClearSig.hidden = true;
+}
+
 async function reprocessSignature() {
   if (!state.sigFile) return;
   const res = await engine.formatSignature(state.sigFile, {
@@ -804,6 +913,7 @@ async function reprocessSignature() {
     filename: sanitizeFilename(els.sigFilename.value, 'applicant_signature'),
   });
   state.sigResult = res;
+  els.btnClearSig.hidden = false;
   if (!res.passed) {
     els.sigStatusMsg.textContent = res.error;
     els.btnDownloadSig.disabled = true;
@@ -819,6 +929,7 @@ async function reprocessSignature() {
 }
 
 $('btn-upload-sig').addEventListener('click', () => els.sigInput.click());
+els.btnClearSig.addEventListener('click', clearSignatureSession);
 els.sigInput.addEventListener('change', (e) => {
   const f = e.target.files?.[0];
   if (f) { state.sigFile = f; reprocessSignature(); }

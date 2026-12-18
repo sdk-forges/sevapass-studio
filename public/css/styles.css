@@ -1551,3 +1551,81 @@ input[type='range'].studio-slider {
   transform: translateY(-1px);
   opacity: 0.94;
 }
+
+/* ==========================================================================
+   P2 Additions: Keyboard Focus Rings, Clear Session Buttons & Legal Footer
+   ========================================================================== */
+
+.switch input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+}
+
+.switch input:focus-visible + .switch-track {
+  outline: 2.5px solid var(--indigo-600);
+  outline-offset: 2px;
+}
+
+.mode-tab:focus-visible,
+.adj-tab:focus-visible,
+.view-pill:focus-visible,
+.audit-mode-btn:focus-visible,
+.btn-ghost:focus-visible,
+.btn-primary-sm:focus-visible,
+.btn-saffron-sm:focus-visible,
+.btn-download-primary:focus-visible,
+.btn-download-secondary:focus-visible,
+.btn-autofix-all:focus-visible,
+.btn-inline-fix:focus-visible,
+.btn-switch-prepare:focus-visible,
+.dropzone:focus-visible,
+input[type='range'].studio-slider:focus-visible {
+  outline: 2.5px solid var(--indigo-600);
+  outline-offset: 2px;
+}
+
+.btn-ghost[hidden],
+.btn-clear-session[hidden] {
+  display: none !important;
+}
+
+.btn-clear-session {
+  border-color: var(--coral-200);
+  color: var(--coral-700);
+}
+
+.btn-clear-session:hover:not(:disabled) {
+  background: var(--coral-50);
+  border-color: var(--coral-600);
+}
+
+.studio-footer {
+  margin-top: 22px;
+  padding: 14px 18px;
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid var(--border-soft);
+  font-size: 0.76rem;
+  color: var(--ink-500);
+  line-height: 1.5;
+}
+
+.studio-footer p {
+  margin: 0;
+}
+
+.studio-footer p + p {
+  margin-top: 6px;
+}
+
+.studio-footer strong {
+  color: var(--ink-700);
+}
+
+.footer-disclaimer {
+  font-size: 0.72rem;
+}
+

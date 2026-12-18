@@ -3,11 +3,26 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#1e3a8a" />
   <title>SevaPass Studio — 19-Rule Indian Passport Photo 630×810 &amp; Auto-Fix Verifier</title>
   <meta
     name="description"
     content="Deterministic, 100% private in-browser Indian Passport Seva (GPSP 2.0) 19-rule ICAO photo verifier, Auto-Fix studio, 4×6 print sheet maker, and signature formatter."
   />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="SevaPass Studio" />
+  <meta property="og:title" content="SevaPass Studio — 19-Rule Indian Passport Photo 630×810 &amp; Auto-Fix Verifier" />
+  <meta
+    property="og:description"
+    content="100% private, in-browser Indian Passport Seva (GPSP 2.0) 630×810 photo verifier, Check As-Is auditor, 1-click Auto-Fix studio, 4×6 print sheet maker, and &lt;100 KB signature formatter."
+  />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="SevaPass Studio — Indian Passport Photo 630×810 Verifier &amp; Auto-Fix" />
+  <meta
+    name="twitter:description"
+    content="Verify all 19 official Passport Seva (GPSP 2.0) + ISO/OFIQ rules locally in your browser. Zero uploads, deterministic Auto-Fix, exact 630×810 baseline JPEG."
+  />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
@@ -35,13 +50,13 @@
       </div>
 
       <nav class="mode-tabs" role="tablist" aria-label="Studio tools">
-        <button class="mode-tab active" role="tab" aria-selected="true" data-tab="photo" id="tab-btn-photo">
+        <button class="mode-tab active" role="tab" aria-selected="true" aria-controls="panel-photo" tabindex="0" type="button" data-tab="photo" id="tab-btn-photo">
           Passport Photo <span class="tab-tag">630×810</span>
         </button>
-        <button class="mode-tab" role="tab" aria-selected="false" data-tab="signature" id="tab-btn-signature">
+        <button class="mode-tab" role="tab" aria-selected="false" aria-controls="panel-signature" tabindex="-1" type="button" data-tab="signature" id="tab-btn-signature">
           Signature <span class="tab-tag">&lt;100 KB</span>
         </button>
-        <button class="mode-tab" role="tab" aria-selected="false" data-tab="guide" id="tab-btn-guide">
+        <button class="mode-tab" role="tab" aria-selected="false" aria-controls="panel-guide" tabindex="-1" type="button" data-tab="guide" id="tab-btn-guide">
           Portal Guide &amp; Error Decoder
         </button>
       </nav>
@@ -55,7 +70,7 @@
     <!-- ==================================================================
          TAB 1: PASSPORT PHOTO 630x810 STUDIO
          ================================================================== -->
-    <main id="panel-photo" class="tab-panel active">
+    <main id="panel-photo" class="tab-panel active" role="tabpanel" aria-labelledby="tab-btn-photo">
       <div class="studio-grid">
         <!-- Left Stage: Interactive Canvas & Tabbed Studio Adjustments -->
         <section class="panel-card" aria-label="Photo preview and adjustments">
@@ -68,12 +83,19 @@
             </div>
             <div class="stage-actions-top">
               <button class="btn-ghost" id="btn-replace-photo" type="button">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
                   <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
                   <polyline points="17 8 12 3 7 8" />
                   <line x1="12" y1="3" x2="12" y2="15" />
                 </svg>
                 Upload Photo
+              </button>
+              <button class="btn-ghost btn-clear-session" id="btn-clear-photo" data-testid="btn-clear-photo" type="button" hidden title="Wipe photo from browser memory">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                </svg>
+                Clear Photo
               </button>
             </div>
           </div>
@@ -167,14 +189,14 @@
           <div class="studio-controls">
             <div class="adj-header-bar">
               <div class="adj-tabs" role="tablist" aria-label="Adjustment controls">
-                <button class="adj-tab active" type="button" data-adj-tab="framing" id="adj-tab-framing">Framing &amp; Background</button>
-                <button class="adj-tab" type="button" data-adj-tab="lighting" id="adj-tab-lighting">Light, Color &amp; Fixes</button>
+                <button class="adj-tab active" role="tab" aria-selected="true" aria-controls="adj-pane-framing" tabindex="0" type="button" data-adj-tab="framing" id="adj-tab-framing">Framing &amp; Background</button>
+                <button class="adj-tab" role="tab" aria-selected="false" aria-controls="adj-pane-lighting" tabindex="-1" type="button" data-adj-tab="lighting" id="adj-tab-lighting">Light, Color &amp; Fixes</button>
               </div>
               <button class="btn-ghost" type="button" id="btn-reset-all" style="padding:5px 10px;font-size:0.73rem;" disabled>Reset All</button>
             </div>
 
             <!-- Pane 1: Framing, Rotation, Background & Filename -->
-            <div class="adj-pane active" id="adj-pane-framing">
+            <div class="adj-pane active" id="adj-pane-framing" role="tabpanel" aria-labelledby="adj-tab-framing">
               <div class="control-group full">
                 <div class="toggle-row">
                   <div class="toggle-info">
@@ -235,7 +257,7 @@
             </div>
 
             <!-- Pane 2: Light, Exposure, Shadow Fill, Contrast, Color, Hot Spots, Red Eyes -->
-            <div class="adj-pane" id="adj-pane-lighting">
+            <div class="adj-pane" id="adj-pane-lighting" role="tabpanel" aria-labelledby="adj-tab-lighting">
               <div class="control-group">
                 <label class="control-label" for="slider-exposure">
                   Exposure (Gamma) <code id="exposure-val">0</code>
@@ -434,12 +456,17 @@
     <!-- ==================================================================
          TAB 2: SIGNATURE FORMATTER (<100 KB GPSP 2.0)
          ================================================================== -->
-    <section id="panel-signature" class="tab-panel" aria-label="Signature formatter">
+    <section id="panel-signature" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-signature">
       <div class="sig-grid">
         <div class="panel-card">
           <div class="stage-header">
             <strong style="font-size:0.9rem;">GPSP 2.0 Signature Preview (420×180 px)</strong>
-            <button class="btn-ghost" type="button" id="btn-upload-sig">Upload Signature Photo</button>
+            <div class="stage-actions-top">
+              <button class="btn-ghost" type="button" id="btn-upload-sig">Upload Signature Photo</button>
+              <button class="btn-ghost btn-clear-session" type="button" id="btn-clear-sig" data-testid="btn-clear-sig" hidden title="Wipe signature from browser memory">
+                Clear Signature
+              </button>
+            </div>
           </div>
           <div class="sig-stage">
             <input type="file" id="sig-input" accept="image/jpeg,image/png,image/webp" class="sr-only" />
@@ -489,7 +516,7 @@
     <!-- ==================================================================
          TAB 3: GPSP 2.0 PORTAL GUIDE & ERROR DECODER
          ================================================================== -->
-    <section id="panel-guide" class="tab-panel" aria-label="Passport Seva upload guide">
+    <section id="panel-guide" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-guide">
       <div class="guide-grid">
         <div class="panel-card guide-card">
           <h2>First-Try GPSP 2.0 Upload Checklist</h2>
@@ -563,6 +590,15 @@
         </div>
       </div>
     </section>
+
+    <footer class="studio-footer" role="contentinfo" data-testid="studio-footer">
+      <p>
+        <strong>100% Local In-Browser Processing:</strong> Photos and signatures are processed strictly inside your browser's memory and are never uploaded to or stored on any server. On shared or public computers, click <strong>Clear Photo</strong> when finished.
+      </p>
+      <p class="footer-disclaimer">
+        <strong>Independent Tool Disclaimer:</strong> SevaPass Studio is an independent compliance helper and is not affiliated with, endorsed by, or connected to the Ministry of External Affairs (MEA), Government of India, Passport Seva (GPSP 2.0), TCS, or VFS Global. Final document acceptance rests solely with the issuing authority.
+      </p>
+    </footer>
   </div>
 
   <script type="module" src="/js/app.js"></script>
