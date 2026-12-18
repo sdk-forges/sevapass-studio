@@ -221,17 +221,12 @@ function setProcessing(active, label = 'Auditing all 19 Passport Seva + OFIQ rul
   }
 }
 
-function renderCheckList(container, checks, allowInlineFix = false) {
+function renderCheckList(container, checks) {
   container.innerHTML = '';
-  for (const c of checks) {
+  const ordered = [...checks].sort((a, b) => Number(a.passed) - Number(b.passed));
+  for (const c of ordered) {
     const row = document.createElement('div');
     row.className = `check-row ${c.passed ? 'pass' : 'fail'}`;
-    const fixBtnHtml =
-      !c.passed && allowInlineFix && c.fixable
-        ? `<button class="btn-inline-fix" type="button" data-fix-code="${escapeHtml(c.code)}">Fix</button>`
-        : !c.passed && allowInlineFix
-        ? `<span class="tag-retake">Retake</span>`
-        : '';
 
     row.innerHTML = `
       <div class="check-left">
@@ -243,7 +238,6 @@ function renderCheckList(container, checks, allowInlineFix = false) {
       </div>
       <div class="check-right">
         <span class="check-measured">${escapeHtml(c.measured)}</span>
-        ${fixBtnHtml}
       </div>
     `;
     container.appendChild(row);
@@ -402,11 +396,11 @@ async function renderResult(res, elapsedSec) {
   els.auditStatus.dataset.runSeq = String(state.runSeq);
 
   els.bioSectionTitle.textContent = isCheck
-    ? '19 Official Rules — Original Upload As-Is (Zero Edits)'
-    : '19 Official Rules — Final Exported 630×810 JPEG';
+    ? '19 Official Rules (Original File)'
+    : '19 Official Rules';
   els.binSectionTitle.textContent = isCheck
-    ? 'Original Uploaded File Raw-Byte Audit'
-    : 'Post-Export Raw-Byte JPEG Forensic Audit';
+    ? 'Original File Verification'
+    : 'JPEG File Verification';
 
   const rulePass = res.ruleChecks.filter((c) => c.passed).length;
   const binPass = res.binaryChecks.filter((c) => c.passed).length;
@@ -416,15 +410,15 @@ async function renderResult(res, elapsedSec) {
     ? `${totalPass} / ${totalChecks}`
     : `${rulePass} / ${res.ruleChecks.length}`;
   els.bioCount.textContent = `${rulePass}/${res.ruleChecks.length}`;
-  els.binCount.textContent = res.binaryChecks.length ? `${binPass}/${res.binaryChecks.length}` : 'Blocked pre-export';
+  els.binCount.textContent = res.binaryChecks.length ? `${binPass}/${res.binaryChecks.length}` : 'Pending';
 
-  renderCheckList(els.biometricList, res.ruleChecks, !isCheck);
-  renderCheckList(els.binaryList, res.binaryChecks, false);
+  renderCheckList(els.biometricList, res.ruleChecks);
+  renderCheckList(els.binaryList, res.binaryChecks);
 
-  // Transparent Stage 0 Raw Upload Diagnosis Callout
+  // Concise Original Upload Note
   if (isCheck) {
     if (!res.passed) {
-      els.rawDiagText.innerHTML = `<strong>As-Is Audit:</strong> Your uploaded file failed <strong>${res.failedCodes.length} check${res.failedCodes.length === 1 ? '' : 's'}</strong> and would be rejected if uploaded directly.`;
+      els.rawDiagText.innerHTML = `<strong>Original file:</strong> ${res.failedCodes.length} check${res.failedCodes.length === 1 ? '' : 's'} failed without editing.`;
       els.btnSwitchPrepare.classList.toggle('visible', unfixableCount === 0);
       els.rawDiagBox.classList.add('visible');
     } else {
@@ -433,7 +427,7 @@ async function renderResult(res, elapsedSec) {
     }
   } else if (res.rawDiagnosis?.rawIssues?.length) {
     const issueStr = escapeHtml(res.rawDiagnosis.rawIssues.join(' · '));
-    els.rawDiagText.innerHTML = `<strong>Original upload had ${res.rawDiagnosis.rawIssues.length} issue${res.rawDiagnosis.rawIssues.length === 1 ? '' : 's'}:</strong> ${issueStr}. ${res.passed ? '<strong>Auto-fixed in the 630×810 output below</strong> — download &amp; upload the new file (not your original).' : 'See remaining items below.'}`;
+    els.rawDiagText.innerHTML = `<strong>Original file:</strong> ${issueStr}. ${res.passed ? 'Fixed in the 630×810 output — download the new file below.' : 'See items below.'}`;
     els.btnSwitchPrepare.classList.remove('visible');
     els.rawDiagBox.classList.add('visible');
   } else {
@@ -444,11 +438,11 @@ async function renderResult(res, elapsedSec) {
   if (res.passed) {
     els.verdictIcon.textContent = '✓';
     els.verdictTitle.textContent = isCheck
-      ? 'Original Upload Passed All Checks As-Is'
-      : 'Verified Ready for Passport Seva';
+      ? 'Original photo passes all checks'
+      : 'Ready for Passport Seva';
     els.verdictSub.textContent = isCheck
-      ? 'Your uploaded file already passes all 19 Passport Seva + OFIQ rules and raw JPEG byte gates with zero edits.'
-      : 'All 19 official Passport Seva + OFIQ rules and post-export raw JPEG byte gates passed.';
+      ? 'Your file already meets all 19 rules and JPEG requirements.'
+      : 'All 19 official rules and JPEG checks passed.';
     els.autofixBar.classList.remove('visible');
     els.btnAutofixAll.disabled = true;
     els.retakeBox.classList.remove('visible');
@@ -467,7 +461,7 @@ async function renderResult(res, elapsedSec) {
     if (isCheck) {
       els.btnDownloadDigital.disabled = true;
       els.btnDownloadPrint.disabled = true;
-      els.shaPill.textContent = 'Original file verified as-is';
+      els.shaPill.textContent = 'Verified as-is';
     } else {
       els.btnDownloadDigital.disabled = false;
       els.btnDownloadPrint.disabled = false;
@@ -482,37 +476,40 @@ async function renderResult(res, elapsedSec) {
 
     if (isCheck) {
       els.verdictIcon.textContent = '✕';
-      els.verdictTitle.textContent = `Original Upload Failed (${res.failedCodes.length} Issue${res.failedCodes.length === 1 ? '' : 's'})`;
+      els.verdictTitle.textContent =
+        unfixableCount === 0
+          ? 'Original file needs adjustments'
+          : `Original file failed (${res.failedCodes.length})`;
       els.verdictSub.textContent =
         unfixableCount === 0
-          ? 'Do not upload this file as-is. Switch to "Prepare & Auto-Fix (630×810)" to fix framing/size/lighting automatically.'
-          : `${unfixableCount} unfixable biometric issue${unfixableCount === 1 ? '' : 's'} detected. A fresh photo is required.`;
+          ? 'Switch to Prepare 630×810 to fix framing, size, or lighting automatically.'
+          : `${unfixableCount} biometric issue${unfixableCount === 1 ? '' : 's'} cannot be fixed automatically. Please take a new photo.`;
       els.autofixBar.classList.remove('visible');
       els.btnAutofixAll.disabled = true;
-      els.retakeHeading.textContent = 'Issues Found on Uploaded File (Unmodified)';
+      els.retakeHeading.textContent = 'Needs attention';
     } else if (fixableOnly) {
-      els.verdictIcon.textContent = '⚡';
-      els.verdictTitle.textContent = `${fixableCount} Fixable Issue${fixableCount === 1 ? '' : 's'} Found`;
-      els.verdictSub.textContent = 'Click Auto-Fix All below (or tweak sliders) and SevaPass will re-verify all 19 rules on the final JPEG.';
-      els.autofixLabel.textContent = `${fixableCount} photographic adjustment${fixableCount === 1 ? '' : 's'} can be fixed automatically`;
-      els.btnAutofixAll.textContent = `✨ Auto-Fix All (${fixableCount})`;
+      els.verdictIcon.textContent = '!';
+      els.verdictTitle.textContent = `${fixableCount} quick fix${fixableCount === 1 ? '' : 'es'} available`;
+      els.verdictSub.textContent = 'Apply Auto-Fix below or fine-tune using sliders on the left.';
+      els.autofixLabel.textContent = `${fixableCount} adjustment${fixableCount === 1 ? '' : 's'} can be applied automatically`;
+      els.btnAutofixAll.textContent = `Auto-Fix All (${fixableCount})`;
       els.autofixBar.classList.add('visible');
       els.btnAutofixAll.disabled = false;
-      els.retakeHeading.textContent = 'Auto-Fixable Issues — Click Fix or Use Studio Sliders';
+      els.retakeHeading.textContent = 'Fixable adjustments';
     } else {
       els.verdictIcon.textContent = '✕';
-      els.verdictTitle.textContent = 'Blocked — Retake Required';
-      els.verdictSub.textContent = `${unfixableCount} unfixable biometric rule${unfixableCount === 1 ? '' : 's'} failed. Download stays locked to protect your 12 GPSP 2.0 attempts.`;
+      els.verdictTitle.textContent = 'New photo needed';
+      els.verdictSub.textContent = `${unfixableCount} biometric rule${unfixableCount === 1 ? '' : 's'} failed and cannot be corrected automatically.`;
       if (fixableCount > 0) {
-        els.autofixLabel.textContent = `${fixableCount} secondary issue${fixableCount === 1 ? '' : 's'} fixable, but ${unfixableCount} require a retake`;
-        els.btnAutofixAll.textContent = `✨ Fix ${fixableCount} Secondary`;
+        els.autofixLabel.textContent = `${fixableCount} secondary adjustment${fixableCount === 1 ? '' : 's'} available`;
+        els.btnAutofixAll.textContent = `Fix ${fixableCount} Secondary`;
         els.autofixBar.classList.add('visible');
         els.btnAutofixAll.disabled = false;
       } else {
         els.autofixBar.classList.remove('visible');
         els.btnAutofixAll.disabled = true;
       }
-      els.retakeHeading.textContent = 'Download Locked — Fix or Retake Before Uploading';
+      els.retakeHeading.textContent = 'Needs attention';
     }
 
     els.retakeList.innerHTML = '';
@@ -538,8 +535,8 @@ async function renderResult(res, elapsedSec) {
           isItemFixable
             ? `<button class="btn-inline-fix" type="button" data-fix-code="${escapeHtml(code)}">Fix</button>`
             : isCheck
-            ? `<span class="tag-retake">${canFixInPrepare ? 'Fix in Prepare' : 'Retake Required'}</span>`
-            : `<span class="tag-retake">Retake Required</span>`
+            ? `<span class="tag-retake">${canFixInPrepare ? 'Fix in Prepare' : 'Retake'}</span>`
+            : `<span class="tag-retake">Retake</span>`
         }
       `;
       els.retakeList.appendChild(item);
@@ -787,9 +784,9 @@ function clearPhotoSession() {
   els.auditStatus.dataset.fixableOnly = 'false';
   els.auditStatus.dataset.runSeq = String(state.runSeq);
 
-  els.verdictIcon.textContent = '◎';
-  els.verdictTitle.textContent = 'Upload a photo to verify';
-  els.verdictSub.textContent = 'Audits all 19 official Passport Seva + OFIQ rules and raw JPEG bytes before unlocking download.';
+  els.verdictIcon.textContent = '○';
+  els.verdictTitle.textContent = 'Ready to verify';
+  els.verdictSub.textContent = 'Upload a photo to check all 19 Passport Seva rules and JPEG requirements.';
   els.verdictScore.textContent = '0 / 19';
   els.bioCount.textContent = '—';
   els.binCount.textContent = '—';
@@ -1091,10 +1088,11 @@ els.btnDownloadSig.addEventListener('click', () => {
 (async function boot() {
   try {
     await engine.init((msg) => { els.engineText.textContent = msg; });
+    els.engineText.textContent = 'On-device verifier ready';
     els.enginePill.classList.add('ready');
     els.enginePill.setAttribute('data-testid', 'models-ready');
   } catch (err) {
     console.error('Model init failed:', err);
-    els.engineText.textContent = 'Model load failed — refresh page';
+    els.engineText.textContent = 'Verifier failed — refresh';
   }
 })();

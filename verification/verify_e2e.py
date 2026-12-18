@@ -265,34 +265,64 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
             page.goto(url, wait_until="networkidle", timeout=30000)
             page.wait_for_selector('[data-testid="models-ready"]', timeout=45000)
 
-            # Gate 6B: Live CSS contrast on active mode switcher button (catches undefined CSS var bug!)
+            # Gate 6B: Live WCAG contrast on active mode button + pure #FFFFFF page background (zero cream!)
             t0 = time.time()
             contrast_errs: List[str] = []
-            mode_style = page.eval_on_selector(
-                "#studio-mode-prepare",
-                """el => {
-                    const cs = getComputedStyle(el);
-                    return { bg: cs.backgroundColor, bgImg: cs.backgroundImage, color: cs.color };
-                }""",
+            page.screenshot(path=str(OUT_DIR / "ui_v3_empty.png"))
+            ui_style = page.evaluate(
+                """() => {
+                    const btn = document.querySelector('#studio-mode-prepare');
+                    const cs = getComputedStyle(btn);
+                    const bodyBg = getComputedStyle(document.body).backgroundColor;
+                    const parseRgb = (s) => {
+                        const m = String(s || '').match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?/);
+                        return m ? [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])] : null;
+                    };
+                    const relLum = ([r, g, b]) => {
+                        const f = (c) => {
+                            const x = c / 255;
+                            return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+                        };
+                        return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+                    };
+                    const bgRgba = parseRgb(cs.backgroundColor);
+                    const fgRgba = parseRgb(cs.color);
+                    let contrast = 0;
+                    if (bgRgba && fgRgba && bgRgba[3] > 0.9) {
+                        const l1 = relLum(bgRgba);
+                        const l2 = relLum(fgRgba);
+                        contrast = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+                    }
+                    return {
+                        bodyBg,
+                        bg: cs.backgroundColor,
+                        bgImg: cs.backgroundImage,
+                        color: cs.color,
+                        contrast: Math.round(contrast * 100) / 100,
+                    };
+                }"""
             )
-            if mode_style["bg"] in ("rgba(0, 0, 0, 0)", "transparent") and mode_style["bgImg"] == "none":
-                contrast_errs.append(f"#studio-mode-prepare.active has transparent background with white text! {mode_style}")
-            if "linear-gradient" not in mode_style["bgImg"]:
-                contrast_errs.append(f"Expected indigo gradient on active mode button, got {mode_style}")
+            if ui_style["bodyBg"] != "rgb(255, 255, 255)":
+                contrast_errs.append(f"Body background is not pure white #FFFFFF: {ui_style['bodyBg']}")
+            if ui_style["bg"] in ("rgba(0, 0, 0, 0)", "transparent") and ui_style["bgImg"] == "none":
+                contrast_errs.append(f"#studio-mode-prepare.active has transparent background! {ui_style}")
+            elif ui_style["bgImg"] == "none" and ui_style["contrast"] < 4.5:
+                contrast_errs.append(f"#studio-mode-prepare.active WCAG contrast {ui_style['contrast']}:1 < 4.5:1 ({ui_style})")
             contrast_res = {
                 "id": "gate6_ui_active_button_contrast",
                 "expect": "PASS",
-                "style": mode_style,
+                "style": ui_style,
                 "elapsed_s": round(time.time() - t0, 2),
                 "gate_passed": len(contrast_errs) == 0,
                 "errors": contrast_errs,
             }
             results.append(contrast_res)
-            print(f"[{'PASS' if contrast_res['gate_passed'] else 'FAIL'}] {contrast_res['id']:34s} bg={mode_style['bg']} ({contrast_res['elapsed_s']:.2f}s) {contrast_errs or 'OK'}")
+            print(f"[{'PASS' if contrast_res['gate_passed'] else 'FAIL'}] {contrast_res['id']:34s} body={ui_style['bodyBg']} btn={ui_style['bg']} cr={ui_style['contrast']}:1 ({contrast_res['elapsed_s']:.2f}s) {contrast_errs or 'OK'}")
 
             first_pass_hash: Optional[str] = None
             first_pass_case_file: Optional[Path] = None
             first_verified_export: Optional[Path] = None
+            captured_fixable_shot = False
 
             # Ensure Prepare mode is active for base corpus
             page.locator('[data-testid="studio-mode-prepare"]').click()
@@ -379,6 +409,9 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
                     if not fix_btn.is_visible() or fix_btn.is_disabled():
                         case_res["errors"].append("Auto-Fix All button missing or disabled on FIXABLE case!")
                     else:
+                        if not captured_fixable_shot:
+                            page.screenshot(path=str(OUT_DIR / "ui_v3_fixable_fail.png"))
+                            captured_fixable_shot = True
                         seq_before_fix = get_run_seq(page)
                         fix_btn.click()
                         post_status, post_codes, _ = wait_for_next_verdict(page, seq_before_fix)
