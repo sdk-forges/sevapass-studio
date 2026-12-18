@@ -1,5 +1,7 @@
 {
-  "spec": "india_passport_seva_gpsp2_19rules_ofiq_photopass_v3",
+  "spec": "india_passport_seva_gpsp2_19rules_ofiq_photopass_v4",
+  "check_as_is_raw": "check_as_is/raw_non630_small_head.jpg",
+  "sample_signature": "signature/sample_signature.jpg",
   "cases": [
     {
       "id": "pass_01_studio_white",
@@ -36,6 +38,24 @@
       "file": "pass/pass_06_transparent_png.png",
       "expect": "PASS",
       "desc": "RGBA transparent PNG -> white pre-fill, zero black hair bleed"
+    },
+    {
+      "id": "pass_07_bindi_portrait",
+      "file": "pass/pass_07_bindi_portrait.jpg",
+      "expect": "PASS",
+      "desc": "Traditional Indian circular bindi (zero false GLASSES_REFLECTION!)"
+    },
+    {
+      "id": "pass_08_deep_skin_tone",
+      "file": "pass/pass_08_deep_skin_tone.jpg",
+      "expect": "PASS",
+      "desc": "Deep melanin Indian skin tone (zero false UNNATURAL_COLOR/BAD_EXPOSURE!)"
+    },
+    {
+      "id": "pass_09_white_shirt",
+      "file": "pass/pass_09_white_shirt.jpg",
+      "expect": "PASS",
+      "desc": "Crisp white/light dress shirt (clothes class-4 torso continuity!)"
     },
     {
       "id": "fix_01_tilted_face",
@@ -239,6 +259,15 @@
         "TILTED_FACE"
       ],
       "desc": "Extreme 18 deg tilt (>14 deg auto-fix cap -> Retake Required)"
+    },
+    {
+      "id": "fail_13_overhead_raccoon_shadow",
+      "file": "fail/fail_13_overhead_raccoon_shadow.jpg",
+      "expect": "FAIL",
+      "expect_codes": [
+        "BAD_LIGHTING"
+      ],
+      "desc": "Harsh overhead ceiling shadow under both eyes (unfixable)"
     }
   ]
 }

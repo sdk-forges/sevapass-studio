@@ -1,0 +1,57 @@
+name: SevaPass Studio Production Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Syntax check JS modules
+        run: |
+          node --check server.js
+          node --check public/js/jpeg-forensic.js
+          node --check public/js/engine.js
+          node --check public/js/app.js
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install verification dependencies & Chromium
+        run: |
+          pip install --quiet playwright opencv-python-headless numpy mediapipe pillow
+          python -m playwright install --with-deps chromium
+
+      - name: Run 6-Gate 4-Layer E2E Verification Suite
+        run: |
+          python3 -u verification/verify_e2e.py \
+            --url http://127.0.0.1:8080 \
+            --start-cmd "PORT=8080 node server.js" \
+            --cwd .
+
+      - name: Upload verification report & contact sheets on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification-out
+          path: |
+            verification/out/report.json
+            verification/out/*.png

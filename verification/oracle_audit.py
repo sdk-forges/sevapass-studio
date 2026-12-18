@@ -30,7 +30,9 @@ from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision as mp_vision
 from PIL import Image, ImageOps
 
-MODELS_DIR = Path("/home/antigravity/verification/models")
+SCRIPT_DIR = Path(__file__).resolve().parent
+_PUBLIC_MODELS = SCRIPT_DIR.parent / "public" / "models"
+MODELS_DIR = _PUBLIC_MODELS if (_PUBLIC_MODELS / "face_landmarker.task").exists() else (SCRIPT_DIR / "models")
 FACE_MODEL = MODELS_DIR / "face_landmarker.task"
 SEG_MODEL = MODELS_DIR / "selfie_multiclass_256x256.tflite"
 
@@ -44,6 +46,9 @@ class CheckResult:
     measured: str
     expected: str
     severity: str = "HARD"
+
+    def __post_init__(self) -> None:
+        self.passed = bool(self.passed)
 
 
 # ---------------------------------------------------------------------------
@@ -196,10 +201,10 @@ def audit_binary_jpeg(path: Path, profile: str = "india_passport") -> Tuple[List
         checks.append(CheckResult("FILE_SIZE_SWEET_SPOT", size_ok, f"{kb:.1f} KB", "50-4096 KB"))
 
     elif profile == "signature":
-        dim_ok = (w is not None and h is not None and 200 <= w <= 900 and 60 <= h <= 400 and w > h)
-        checks.append(CheckResult("SIGNATURE_DIMENSIONS", dim_ok, f"{w}x{h}", "landscape 200-900 x 60-400"))
-        size_ok = (5.0 <= kb <= 95.0)
-        checks.append(CheckResult("SIGNATURE_FILE_SIZE", size_ok, f"{kb:.1f} KB", "5.0-95.0 KB (<100 KB GPSP 2.0)"))
+        dim_ok = (w == 600 and h == 200)
+        checks.append(CheckResult("SIGNATURE_DIMENSIONS", dim_ok, f"{w}x{h}", "600x200 exact (3:1 GPSP 2.0)"))
+        size_ok = (10.0 <= kb <= 95.0)
+        checks.append(CheckResult("SIGNATURE_FILE_SIZE", size_ok, f"{kb:.1f} KB", "10.0-95.0 KB (10-100 KB GPSP 2.0)"))
 
     return checks, binfo
 
@@ -294,6 +299,13 @@ class VisionOracle:
         bridge_grad = float(np.percentile(bridge_sy, 92)) if bridge_sy.size else 0.0
         row_means = np.mean(bridge_patch, axis=1) if bridge_patch.size else np.array([forehead_mean])
         bridge_dark_drop = float(forehead_mean - np.min(row_means))
+        if bridge_patch.size and bridge_patch.shape[1] >= 3:
+            edge_span = max(1, int(bridge_patch.shape[1] * 0.32))
+            left_m = np.mean(bridge_patch[:, :edge_span], axis=1)
+            right_m = np.mean(bridge_patch[:, -edge_span:], axis=1)
+            bridge_cont_drop = float(forehead_mean - np.min(np.maximum(left_m, right_m)))
+        else:
+            bridge_cont_drop = bridge_dark_drop
 
         rim_grads = []
         for eye_out, eye_in, low_lid_idx in [(le_out, le_in, 145), (re_in, re_out, 374)]:
@@ -333,7 +345,7 @@ class VisionOracle:
             score += min(1.0, (rim_grad - 115.0) / 80.0) * 0.70
         if rim_grad > 55.0 and bridge_grad > 68.0:
             score += 0.55
-        if bridge_grad > 95.0 and bridge_dark_drop > 45.0:
+        if bridge_grad > 95.0 and bridge_dark_drop > 45.0 and (bridge_cont_drop > 22.0 or rim_grad > 38.0):
             score += 0.45
         if glare_ratio > 0.018:
             score += 0.35
@@ -343,6 +355,7 @@ class VisionOracle:
         return {
             "bridge_grad": round(bridge_grad, 2),
             "bridge_dark_drop": round(bridge_dark_drop, 2),
+            "bridge_cont_drop": round(bridge_cont_drop, 2),
             "rim_grad": round(rim_grad, 2),
             "glare_ratio": round(glare_ratio, 4),
             "dark_lens": dark_lens,
@@ -527,8 +540,9 @@ class VisionOracle:
         eye_roll_deg = math.degrees(math.atan2(re_y - le_y, re_x - le_x))
         pitch_deg, yaw_deg, _ = self._matrix_to_euler_deg(mat)
 
-        # Dual crown measurement: top row + PhotoPass 10th-percentile
-        head_mask = (cat_mask == 1) | (cat_mask == 3)
+        # Dual crown measurement: top row (including turban/headwear cls 5 above forehead) + PhotoPass 10th-percentile
+        yy_grid = np.arange(h)[:, None]
+        head_mask = (cat_mask == 1) | (cat_mask == 3) | ((cat_mask == 5) & (yy_grid < forehead_y + face_w * 0.15))
         band_x0 = max(0, int(face_min_x - face_w * 0.22))
         band_x1 = min(w, int(face_max_x + face_w * 0.22))
         row_counts = np.sum(head_mask[:, band_x0:band_x1], axis=1)
@@ -617,20 +631,43 @@ class VisionOracle:
             )
         )
 
-        # 15. Mouth Open
+        gray_full = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
+
+        # 15. Mouth Open (+ inner-lip visible teeth check)
         jaw_open = bs.get("jawOpen", 0.0)
         smile_avg = 0.5 * (bs.get("mouthSmileLeft", 0.0) + bs.get("mouthSmileRight", 0.0))
         lip_gap_norm = (abs(lms[14].y - lms[13].y) * h) / max(1.0, ipd_px)
+        teeth_frac = 0.0
+        if lip_gap_norm >= 0.032:
+            m_left = min(lms[78].x, lms[308].x) * w
+            m_right = max(lms[78].x, lms[308].x) * w
+            m_span = max(4.0, m_right - m_left)
+            mx0 = max(0, min(w - 2, int(math.floor(m_left + m_span * 0.15))))
+            mx1 = min(w, max(mx0 + 2, int(math.ceil(m_right - m_span * 0.15))))
+            my0 = max(0, min(h - 2, int(math.floor(min(lms[13].y, lms[14].y) * h))))
+            my1 = min(h, max(my0 + 1, int(math.ceil(max(lms[13].y, lms[14].y) * h))))
+            up_lip_y = max(0, min(h - 1, int(round(lms[0].y * h))))
+            lo_lip_y = max(0, min(h - 1, int(round(lms[17].y * h))))
+            lip_cx = max(0, min(w - 1, int(round(0.5 * (mx0 + mx1)))))
+            ref_lip_lum = 0.5 * (float(gray_full[up_lip_y, lip_cx]) + float(gray_full[lo_lip_y, lip_cx]))
+            patch_rgb = rgb[my0:my1, mx0:mx1].astype(np.float32)
+            patch_lum = gray_full[my0:my1, mx0:mx1]
+            if patch_rgb.size:
+                mx_c = np.max(patch_rgb, axis=2)
+                mn_c = np.min(patch_rgb, axis=2)
+                sat_c = np.where(mx_c > 0, ((mx_c - mn_c) / np.maximum(1.0, mx_c)) * 255.0, 0.0)
+                teeth_frac = float(np.mean((patch_lum > 185.0) & (sat_c < 44.0) & (patch_lum > ref_lip_lum + 38.0)))
+        teeth_visible = teeth_frac >= 0.14
         checks.append(
             CheckResult(
                 "MOUTH_OPEN",
-                jaw_open <= 0.12 and lip_gap_norm <= 0.085 and smile_avg <= 0.30,
-                f"jaw={jaw_open:.3f}, lip={lip_gap_norm:.3f}, smile={smile_avg:.2f}",
-                "jaw <= 0.12, lip <= 0.085, smile <= 0.30",
+                jaw_open <= 0.12 and lip_gap_norm <= 0.085 and smile_avg <= 0.30 and not teeth_visible,
+                f"jaw={jaw_open:.3f}, lip={lip_gap_norm:.3f}, smile={smile_avg:.2f}, teeth={teeth_frac:.2f}",
+                "jaw <= 0.12, lip <= 0.085, smile <= 0.30, no teeth",
             )
         )
 
-        # 18. Glasses Reflection (+ Dark Sunglasses)
+        # 18. Glasses Reflection (+ Dark Sunglasses, bindi-safe)
         glasses_info = self._detect_glasses(rgb, lms)
         checks.append(
             CheckResult(
@@ -642,7 +679,6 @@ class VisionOracle:
         )
 
         # Upper-mid cheek ROIs (OFIQ: above beard!)
-        gray_full = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
         mouth_y = 0.5 * (lms[13].y + lms[14].y) * h
         emd = max(ipd_px * 0.6, mouth_y - eye_mid_y)
         side = max(8, int(round(0.30 * ipd_px)))
@@ -709,7 +745,7 @@ class VisionOracle:
             )
         )
 
-        # 10. Bad Lighting (upper-mid cheeks + OFIQ histogram intersection)
+        # 10. Bad Lighting (upper-mid cheeks + OFIQ histogram intersection + overhead raccoon-eye shadow check)
         left_mean = float(np.mean(lc_g)) if lc_g.size else skin_mean
         right_mean = float(np.mean(rc_g)) if rc_g.size else skin_mean
         lr_diff = abs(left_mean - right_mean)
@@ -717,12 +753,24 @@ class VisionOracle:
         hl, _ = np.histogram(lc_g, bins=32, range=(0, 256))
         hr, _ = np.histogram(rc_g, bins=32, range=(0, 256))
         hist_int = float(np.minimum(hl / max(1, hl.sum()), hr / max(1, hr.sum())).sum())
+
+        def _under_eye_mean(ex: float, low_lid_y: float) -> float:
+            ux0 = max(0, min(w - 2, int(round(ex - ipd_px * 0.14))))
+            ux1 = min(w, max(ux0 + 2, int(round(ex + ipd_px * 0.14))))
+            uy0 = max(0, min(h - 2, int(round(low_lid_y + ipd_px * 0.05))))
+            uy1 = min(h, max(uy0 + 2, int(round(low_lid_y + ipd_px * 0.19))))
+            patch = gray_full[uy0:uy1, ux0:ux1]
+            return float(np.mean(patch)) if patch.size else skin_mean
+
+        under_eye_mean = 0.5 * (_under_eye_mean(le_x, lms[145].y * h) + _under_eye_mean(re_x, lms[374].y * h))
+        cheek_avg_l = 0.5 * (left_mean + right_mean)
+        overhead_shadow = (cheek_avg_l > 95.0) and (under_eye_mean < cheek_avg_l * 0.58) and ((cheek_avg_l - under_eye_mean) > 48.0)
         checks.append(
             CheckResult(
                 "BAD_LIGHTING",
-                lr_asym <= 0.16 and lr_diff <= 46.0 and (hist_int >= 0.20 or lr_asym <= 0.10),
-                f"L={left_mean:.1f}, R={right_mean:.1f}, asym={lr_asym:.3f}, H={hist_int:.2f}",
-                "asym <= 0.16, diff <= 46",
+                lr_asym <= 0.16 and lr_diff <= 46.0 and (hist_int >= 0.20 or lr_asym <= 0.10) and not overhead_shadow,
+                f"L={left_mean:.1f}, R={right_mean:.1f}, asym={lr_asym:.3f}, H={hist_int:.2f}, underEye={under_eye_mean:.1f}",
+                "asym <= 0.16, diff <= 46, even eye sockets",
             )
         )
 
@@ -738,14 +786,18 @@ class VisionOracle:
             )
         )
 
-        # 12. Unnatural Color (Monochrome hard-block + OFIQ CIELAB + RGB ratios)
+        # 12. Unnatural Color (Monochrome hard-block + OFIQ CIELAB + skin-luminance-fair RGB ratios)
         lab_px = cv2.cvtColor(np.uint8([[[int(round(ck_r)), int(round(ck_g)), int(round(ck_b))]]]), cv2.COLOR_RGB2LAB)[0, 0].astype(float)
         lab_a, lab_b = lab_px[1] - 128.0, lab_px[2] - 128.0
         skin_rgb = rgb[skin_mask].astype(np.float32)
         sr, sg, sb = float(np.mean(skin_rgb[:, 0])), float(np.mean(skin_rgb[:, 1])), float(np.mean(skin_rgb[:, 2]))
         rg_ratio, rb_ratio, gb_ratio = sr / max(1.0, sg), sr / max(1.0, sb), sg / max(1.0, sb)
+        dark_boost = max(0.0, min(1.0, (108.0 - skin_mean) / 45.0))
+        max_rg = 1.54 + dark_boost * 0.12
+        max_rb = 2.20 + dark_boost * 0.35
+        max_gb = 1.65 + dark_boost * 0.15
         lab_ok = (4.0 <= lab_a <= 28.0) and (4.0 <= lab_b <= 38.0)
-        rgb_ok = (1.05 <= rg_ratio <= 1.54) and (1.14 <= rb_ratio <= 2.20) and (1.01 <= gb_ratio <= 1.65)
+        rgb_ok = (1.05 <= rg_ratio <= max_rg) and (1.14 <= rb_ratio <= max_rb) and (1.01 <= gb_ratio <= max_gb)
         color_ok = (not is_monochrome) and lab_ok and rgb_ok
         checks.append(
             CheckResult(

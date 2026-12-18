@@ -34,7 +34,19 @@ const state = {
   busy: false,
   runSeq: 0,
   pendingRunLabel: null,
+  pendingFile: null,
 };
+
+let sliderTimer = null;
+
+function escapeHtml(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 const $ = (id) => document.getElementById(id);
 
@@ -216,7 +228,7 @@ function renderCheckList(container, checks, allowInlineFix = false) {
     row.className = `check-row ${c.passed ? 'pass' : 'fail'}`;
     const fixBtnHtml =
       !c.passed && allowInlineFix && c.fixable
-        ? `<button class="btn-inline-fix" type="button" data-fix-code="${c.code}">Fix</button>`
+        ? `<button class="btn-inline-fix" type="button" data-fix-code="${escapeHtml(c.code)}">Fix</button>`
         : !c.passed && allowInlineFix
         ? `<span class="tag-retake">Retake</span>`
         : '';
@@ -225,12 +237,12 @@ function renderCheckList(container, checks, allowInlineFix = false) {
       <div class="check-left">
         <span class="check-badge" aria-hidden="true">${c.passed ? '✓' : '✕'}</span>
         <div>
-          <span class="check-name">${c.label}</span>
-          <span class="check-expected">${c.expected}</span>
+          <span class="check-name">${escapeHtml(c.label)}</span>
+          <span class="check-expected">${escapeHtml(c.expected)}</span>
         </div>
       </div>
       <div class="check-right">
-        <span class="check-measured">${c.measured}</span>
+        <span class="check-measured">${escapeHtml(c.measured)}</span>
         ${fixBtnHtml}
       </div>
     `;
@@ -238,20 +250,48 @@ function renderCheckList(container, checks, allowInlineFix = false) {
   }
 }
 
-function updateGuidesOverlay(guides, canvasW, canvasH) {
+function updateGuidesOverlay(guides, canvasW, canvasH, isCheck = false) {
   if (!guides) return;
-  const sx = TARGET_W / Math.max(1, canvasW);
-  const sy = TARGET_H / Math.max(1, canvasH);
+  const vbW = isCheck ? Math.max(1, canvasW) : TARGET_W;
+  const vbH = isCheck ? Math.max(1, canvasH) : TARGET_H;
+  els.guidesOverlay.setAttribute('viewBox', `0 0 ${vbW} ${vbH}`);
+
+  const sy = vbH / Math.max(1, canvasH);
   const cy = guides.crownY * sy;
   const ey = guides.eyeY * sy;
   const chy = guides.chinY * sy;
+  const fontScale = Math.max(vbW, vbH) / 810;
+  const fontSize = Math.max(12, Math.round(16 * fontScale));
+  const strokeW = Math.max(1.5, Number((2.5 * fontScale).toFixed(1)));
+  const lblX = Math.max(10, Math.round(14 * fontScale));
+  const lblPad = Math.max(6, Math.round(7 * fontScale));
+
+  const centerLine = $('guide-center-x');
+  if (centerLine) {
+    const midX = String(Math.round(vbW / 2));
+    centerLine.setAttribute('x1', midX);
+    centerLine.setAttribute('x2', midX);
+    centerLine.setAttribute('y2', String(vbH));
+    centerLine.setAttribute('stroke-width', String(Math.max(1.2, Number((2 * fontScale).toFixed(1)))));
+  }
+
   const setLine = (id, y) => {
     const el = $(id);
-    if (el) { el.setAttribute('y1', String(Math.round(y))); el.setAttribute('y2', String(Math.round(y))); }
+    if (el) {
+      el.setAttribute('x2', String(vbW));
+      el.setAttribute('y1', String(Math.round(y)));
+      el.setAttribute('y2', String(Math.round(y)));
+      el.setAttribute('stroke-width', String(strokeW));
+    }
   };
   const setLbl = (id, y, text) => {
     const el = $(id);
-    if (el) { el.setAttribute('y', String(Math.max(18, Math.round(y - 7)))); el.textContent = text; }
+    if (el) {
+      el.setAttribute('x', String(lblX));
+      el.setAttribute('y', String(Math.max(fontSize + 4, Math.round(y - lblPad))));
+      el.setAttribute('font-size', String(fontSize));
+      el.textContent = text;
+    }
   };
   setLine('guide-crown', cy);
   setLine('guide-eye', ey);
@@ -261,10 +301,10 @@ function updateGuidesOverlay(guides, canvasW, canvasH) {
   setLbl('guide-chin-lbl', chy, `CHIN ${Math.round(guides.chinY)}px`);
   const zone = $('guide-zone-rect');
   if (zone) {
+    zone.setAttribute('width', String(vbW));
     zone.setAttribute('y', String(Math.round(cy)));
     zone.setAttribute('height', String(Math.max(10, Math.round(chy - cy))));
   }
-  void sx;
 }
 
 async function applyViewMode(mode) {
@@ -281,6 +321,8 @@ async function applyViewMode(mode) {
 
   const pctx = els.previewCanvas.getContext('2d');
   if (isPrint) {
+    els.photoFrame.style.width = '';
+    els.photoFrame.style.height = '';
     if (!state.printSheetResult) {
       state.printSheetResult = await engine.buildPrintSheet4x6(res.finalCanvas, sanitizeFilename(els.filenameInput.value));
     }
@@ -289,11 +331,21 @@ async function applyViewMode(mode) {
     pctx.drawImage(state.printSheetResult.canvas, 0, 0);
     els.captionDims.textContent = `1800 × 1200 px · 4×6 in @ 300 DPI (${state.printSheetResult.encoded.forensic.kb.toFixed(0)} KB)`;
   } else if (isCheck) {
-    els.previewCanvas.width = res.finalCanvas.width;
-    els.previewCanvas.height = res.finalCanvas.height;
+    // Preserve exact uploaded aspect ratio in Check As-Is mode (never stretch 1:1 or 16:9 into 7:9!)
+    const cw = Math.max(1, res.finalCanvas.width);
+    const ch = Math.max(1, res.finalCanvas.height);
+    const maxW = 480;
+    const maxH = 441;
+    const fitScale = Math.min(maxW / cw, maxH / ch);
+    els.photoFrame.style.width = `${Math.max(120, Math.round(cw * fitScale))}px`;
+    els.photoFrame.style.height = `${Math.max(120, Math.round(ch * fitScale))}px`;
+    els.previewCanvas.width = cw;
+    els.previewCanvas.height = ch;
     pctx.drawImage(res.finalCanvas, 0, 0);
     els.captionDims.textContent = `UNMODIFIED UPLOAD · ${state.origWidth} × ${state.origHeight} px`;
   } else {
+    els.photoFrame.style.width = '';
+    els.photoFrame.style.height = '';
     els.previewCanvas.width = TARGET_W;
     els.previewCanvas.height = TARGET_H;
     pctx.drawImage(res.finalCanvas, 0, 0);
@@ -329,7 +381,7 @@ async function renderResult(res, elapsedSec) {
   for (const ctrl of allAdjustmentControls) ctrl.disabled = !hasPreview || isCheck;
 
   if (hasPreview) {
-    updateGuidesOverlay(res.guides, res.finalCanvas.width, res.finalCanvas.height);
+    updateGuidesOverlay(res.guides, res.finalCanvas.width, res.finalCanvas.height, isCheck);
     const desiredView = isCheck && (state.viewMode === 'split' || state.viewMode === 'print')
       ? 'digital'
       : state.viewMode === 'print' && !res.passed
@@ -358,7 +410,11 @@ async function renderResult(res, elapsedSec) {
 
   const rulePass = res.ruleChecks.filter((c) => c.passed).length;
   const binPass = res.binaryChecks.filter((c) => c.passed).length;
-  els.verdictScore.textContent = `${rulePass} / ${res.ruleChecks.length}`;
+  const totalPass = rulePass + binPass;
+  const totalChecks = res.ruleChecks.length + res.binaryChecks.length;
+  els.verdictScore.textContent = isCheck && res.binaryChecks.length
+    ? `${totalPass} / ${totalChecks}`
+    : `${rulePass} / ${res.ruleChecks.length}`;
   els.bioCount.textContent = `${rulePass}/${res.ruleChecks.length}`;
   els.binCount.textContent = res.binaryChecks.length ? `${binPass}/${res.binaryChecks.length}` : 'Blocked pre-export';
 
@@ -376,7 +432,7 @@ async function renderResult(res, elapsedSec) {
       els.btnSwitchPrepare.classList.remove('visible');
     }
   } else if (res.rawDiagnosis?.rawIssues?.length) {
-    const issueStr = res.rawDiagnosis.rawIssues.join(' · ');
+    const issueStr = escapeHtml(res.rawDiagnosis.rawIssues.join(' · '));
     els.rawDiagText.innerHTML = `<strong>Original upload had ${res.rawDiagnosis.rawIssues.length} issue${res.rawDiagnosis.rawIssues.length === 1 ? '' : 's'}:</strong> ${issueStr}. ${res.passed ? '<strong>Auto-fixed in the 630×810 output below</strong> — download &amp; upload the new file (not your original).' : 'See remaining items below.'}`;
     els.btnSwitchPrepare.classList.remove('visible');
     els.rawDiagBox.classList.add('visible');
@@ -465,28 +521,45 @@ async function renderResult(res, elapsedSec) {
       const binObj = res.binaryChecks.find((b) => b.code === code);
       const meta = RULE_META[code] || {
         name: binObj?.label || code.replace(/_/g, ' '),
-        fixable: false,
+        fixable: Boolean(binObj?.fixable),
         fix: binObj ? `Measured ${binObj.measured}; expected ${binObj.expected}.` : 'Adjust or retake photo.',
       };
-      const isItemFixable = !isCheck && Boolean(ruleObj ? ruleObj.fixable : meta.fixable);
+      const canFixInPrepare = Boolean(ruleObj ? ruleObj.fixable : binObj ? binObj.fixable : meta.fixable);
+      const isItemFixable = !isCheck && canFixInPrepare;
       const item = document.createElement('div');
-      item.className = `retake-item ${isItemFixable ? 'fixable' : ''}`;
+      item.className = `retake-item ${isItemFixable || (isCheck && canFixInPrepare) ? 'fixable' : ''}`;
+      const measuredPrefix = ruleObj ? `${escapeHtml(ruleObj.measured)} — ` : '';
       item.innerHTML = `
         <div>
-          <strong>${meta.name}</strong>
-          <span>${ruleObj ? `${ruleObj.measured} — ` : ''}${meta.fix}</span>
+          <strong>${escapeHtml(meta.name)}</strong>
+          <span>${measuredPrefix}${escapeHtml(meta.fix)}</span>
         </div>
         ${
           isItemFixable
-            ? `<button class="btn-inline-fix" type="button" data-fix-code="${code}">Fix</button>`
+            ? `<button class="btn-inline-fix" type="button" data-fix-code="${escapeHtml(code)}">Fix</button>`
             : isCheck
-            ? `<span class="tag-retake">${ruleObj?.fixable ? 'Fix in Prepare' : 'Retake Required'}</span>`
+            ? `<span class="tag-retake">${canFixInPrepare ? 'Fix in Prepare' : 'Retake Required'}</span>`
             : `<span class="tag-retake">Retake Required</span>`
         }
       `;
       els.retakeList.appendChild(item);
     }
     els.retakeBox.classList.add('visible');
+  }
+}
+
+function drainPendingWork() {
+  if (state.pendingFile) {
+    const nextFile = state.pendingFile;
+    state.pendingFile = null;
+    state.pendingRunLabel = null;
+    handlePhotoFile(nextFile);
+    return;
+  }
+  if (state.pendingRunLabel) {
+    const nextLabel = state.pendingRunLabel;
+    state.pendingRunLabel = null;
+    runPipeline(nextLabel);
   }
 }
 
@@ -522,33 +595,35 @@ async function runPipeline(label) {
             origWidth: state.origWidth,
             origHeight: state.origHeight,
           });
+    // If a newer file arrived mid-run, skip rendering stale results and immediately process the newer file
+    if (state.pendingFile) return null;
     const elapsed = (performance.now() - t0) / 1000;
     await renderResult(res, elapsed);
     return res;
   } catch (err) {
     console.error('Pipeline error:', err);
-    state.runSeq += 1;
-    els.auditStatus.dataset.status = 'FAIL';
-    els.auditStatus.dataset.failedCodes = 'PROCESSING_ERROR';
-    els.auditStatus.dataset.runSeq = String(state.runSeq);
-    els.verdictIcon.textContent = '!';
-    els.verdictTitle.textContent = 'Could not process image';
-    els.verdictSub.textContent = err?.message || 'Please try a standard JPEG or PNG portrait.';
-    els.btnDownloadDigital.disabled = true;
-    els.btnDownloadPrint.disabled = true;
+    if (!state.pendingFile) {
+      state.runSeq += 1;
+      els.auditStatus.dataset.status = 'FAIL';
+      els.auditStatus.dataset.failedCodes = 'PROCESSING_ERROR';
+      els.auditStatus.dataset.runSeq = String(state.runSeq);
+      els.verdictIcon.textContent = '!';
+      els.verdictTitle.textContent = 'Could not process image';
+      els.verdictSub.textContent = err?.message || 'Please try a standard JPEG or PNG portrait.';
+      els.btnDownloadDigital.disabled = true;
+      els.btnDownloadPrint.disabled = true;
+    }
     return null;
   } finally {
     setProcessing(false);
-    if (state.pendingRunLabel) {
-      const nextLabel = state.pendingRunLabel;
-      state.pendingRunLabel = null;
-      runPipeline(nextLabel);
-    }
+    drainPendingWork();
   }
 }
 
 async function runAutoFix(targetCode = null) {
   if (!state.sourceCanvas || !state.lastResult || state.busy || state.studioMode !== 'prepare') return;
+  clearTimeout(sliderTimer);
+  state.pendingRunLabel = null;
   const t0 = performance.now();
   setProcessing(
     true,
@@ -558,9 +633,10 @@ async function runAutoFix(targetCode = null) {
   );
   try {
     await new Promise((r) => requestAnimationFrame(r));
-    const maxPasses = targetCode ? 1 : 2;
+    const maxPasses = targetCode ? 2 : 3;
     let res = state.lastResult;
     for (let pass = 0; pass < maxPasses; pass++) {
+      if (state.pendingFile) return;
       const fixableLeft = targetCode
         ? res.failedCodes.includes(targetCode) ? [targetCode] : []
         : res.fixableFailedCodes || [];
@@ -579,23 +655,28 @@ async function runAutoFix(targetCode = null) {
       });
       if (res.passed) break;
     }
+    if (state.pendingFile) return;
     const elapsed = (performance.now() - t0) / 1000;
     await renderResult(res, elapsed);
   } catch (err) {
     console.error('Auto-Fix error:', err);
-    state.runSeq += 1;
-    els.auditStatus.dataset.status = 'FAIL';
-    els.auditStatus.dataset.failedCodes = 'AUTOFIX_ERROR';
-    els.auditStatus.dataset.runSeq = String(state.runSeq);
-    els.verdictTitle.textContent = 'Auto-Fix failed';
-    els.verdictSub.textContent = err?.message || 'Unexpected adjustment error.';
+    if (!state.pendingFile) {
+      state.runSeq += 1;
+      els.auditStatus.dataset.status = 'FAIL';
+      els.auditStatus.dataset.failedCodes = 'AUTOFIX_ERROR';
+      els.auditStatus.dataset.runSeq = String(state.runSeq);
+      els.verdictTitle.textContent = 'Auto-Fix failed';
+      els.verdictSub.textContent = err?.message || 'Unexpected adjustment error.';
+    }
   } finally {
     setProcessing(false);
+    drainPendingWork();
   }
 }
 
 function setStudioMode(mode) {
   if (mode !== 'prepare' && mode !== 'check') return;
+  clearTimeout(sliderTimer);
   state.studioMode = mode;
   els.btnModePrepare.classList.toggle('active', mode === 'prepare');
   els.btnModeCheck.classList.toggle('active', mode === 'check');
@@ -607,6 +688,12 @@ function setStudioMode(mode) {
 
 async function handlePhotoFile(file) {
   if (!file) return;
+  clearTimeout(sliderTimer);
+  if (state.busy) {
+    state.pendingFile = file;
+    state.pendingRunLabel = null;
+    return;
+  }
   if (!engine.ready) {
     await engine.init((msg) => { els.engineText.textContent = msg; });
   }
@@ -621,6 +708,10 @@ async function handlePhotoFile(file) {
     state.adj = { ...DEFAULT_ADJUSTMENTS };
     syncSlidersFromState();
     setProcessing(false);
+    if (state.pendingFile) {
+      drainPendingWork();
+      return;
+    }
     await runPipeline();
   } catch (err) {
     console.error('Image decode error:', err);
@@ -629,13 +720,18 @@ async function handlePhotoFile(file) {
     els.auditStatus.dataset.status = 'FAIL';
     els.auditStatus.dataset.failedCodes = 'DECODE_ERROR';
     els.auditStatus.dataset.runSeq = String(state.runSeq);
+    els.verdictIcon.textContent = '!';
     els.verdictTitle.textContent = 'Unsupported or unreadable file';
-    els.verdictSub.textContent = 'Please upload a valid JPEG, PNG, or WebP photograph.';
+    els.verdictSub.textContent = err?.message || 'Please upload a valid JPEG, PNG, or WebP photograph.';
+    els.btnDownloadDigital.disabled = true;
+    els.btnDownloadPrint.disabled = true;
+    drainPendingWork();
   }
 }
 
 function clearPhotoSession() {
   if (state.busy) return;
+  clearTimeout(sliderTimer);
 
   const pctx = els.previewCanvas.getContext('2d');
   pctx.clearRect(0, 0, els.previewCanvas.width, els.previewCanvas.height);
@@ -665,6 +761,7 @@ function clearPhotoSession() {
   state.viewMode = 'digital';
   state.adj = { ...DEFAULT_ADJUSTMENTS };
   state.pendingRunLabel = null;
+  state.pendingFile = null;
   state.runSeq += 1;
 
   els.photoInput.value = '';
@@ -672,6 +769,9 @@ function clearPhotoSession() {
   els.dropzone.style.display = '';
   els.previewWrap.classList.remove('visible');
   els.photoFrame.classList.remove('print-mode');
+  els.photoFrame.style.width = '';
+  els.photoFrame.style.height = '';
+  els.guidesOverlay.setAttribute('viewBox', `0 0 ${TARGET_W} ${TARGET_H}`);
   els.guidesOverlay.classList.remove('visible');
   els.splitLayer.classList.remove('visible');
 
@@ -802,14 +902,13 @@ document.addEventListener('click', (e) => {
 });
 
 // Debounced Manual Studio Sliders
-let sliderTimer = null;
 const scheduleReprocess = () => {
   clearTimeout(sliderTimer);
   sliderTimer = setTimeout(() => runPipeline('Applying studio adjustment & re-verifying...'), 150);
 };
 
-els.toggleCleanBg.addEventListener('change', () => { state.adj.cleanBackground = els.toggleCleanBg.checked; runPipeline(); });
-els.toggleRedEye.addEventListener('change', () => { state.adj.fixRedEyes = els.toggleRedEye.checked; runPipeline(); });
+els.toggleCleanBg.addEventListener('change', () => { clearTimeout(sliderTimer); state.adj.cleanBackground = els.toggleCleanBg.checked; runPipeline(); });
+els.toggleRedEye.addEventListener('change', () => { clearTimeout(sliderTimer); state.adj.fixRedEyes = els.toggleRedEye.checked; runPipeline(); });
 
 els.sliderRotate.addEventListener('input', () => {
   state.adj.rotateDeg = Number(els.sliderRotate.value);
@@ -867,6 +966,7 @@ els.sliderEdge.addEventListener('input', () => {
 });
 
 els.btnResetAll.addEventListener('click', () => {
+  clearTimeout(sliderTimer);
   state.adj = { ...DEFAULT_ADJUSTMENTS };
   syncSlidersFromState();
   runPipeline();
@@ -893,50 +993,94 @@ els.btnDownloadPrint.addEventListener('click', async () => {
 });
 
 // Signature Tab
+let sigTimer = null;
+let sigGen = 0;
+
 function clearSignatureSession() {
+  clearTimeout(sigTimer);
+  sigGen += 1;
   const sctx = els.sigCanvas.getContext('2d');
   sctx.clearRect(0, 0, els.sigCanvas.width, els.sigCanvas.height);
   state.sigFile = null;
   state.sigResult = null;
   els.sigInput.value = '';
   els.btnDownloadSig.disabled = true;
-  els.sigCaption.textContent = 'Sign with blue or black ballpoint pen on plain white paper, then upload a clear photo.';
+  els.sigCaption.textContent = 'Sign with blue or black ballpoint pen on plain white paper, then click or drop a photo here.';
   els.sigStatusMsg.textContent = '';
   els.btnClearSig.hidden = true;
 }
 
 async function reprocessSignature() {
   if (!state.sigFile) return;
-  const res = await engine.formatSignature(state.sigFile, {
-    inkThreshold: Number(els.sigThresh.value),
-    contrastBoost: Number(els.sigContrast.value),
-    filename: sanitizeFilename(els.sigFilename.value, 'applicant_signature'),
-  });
-  state.sigResult = res;
-  els.btnClearSig.hidden = false;
-  if (!res.passed) {
-    els.sigStatusMsg.textContent = res.error;
+  const myGen = ++sigGen;
+  const targetFile = state.sigFile;
+  try {
+    const res = await engine.formatSignature(targetFile, {
+      inkThreshold: Number(els.sigThresh.value),
+      contrastBoost: Number(els.sigContrast.value),
+      filename: sanitizeFilename(els.sigFilename.value, 'applicant_signature'),
+    });
+    if (myGen !== sigGen) return; // discard stale async run
+    state.sigResult = res;
+    els.btnClearSig.hidden = false;
+    if (!res.passed) {
+      els.sigStatusMsg.textContent = res.error || 'Could not format signature.';
+      els.btnDownloadSig.disabled = true;
+      return;
+    }
+    const sctx = els.sigCanvas.getContext('2d');
+    els.sigCanvas.width = res.canvas.width;
+    els.sigCanvas.height = res.canvas.height;
+    sctx.clearRect(0, 0, els.sigCanvas.width, els.sigCanvas.height);
+    sctx.drawImage(res.canvas, 0, 0);
+    const kb = res.encoded.forensic.kb.toFixed(1);
+    els.sigCaption.textContent = `${res.canvas.width} × ${res.canvas.height} px · ${kb} KB Baseline JPEG · Pure #FFFFFF Background`;
+    els.sigStatusMsg.textContent = `Verified ready for GPSP 2.0 (${kb} KB — inside 10–100 KB limit).`;
+    els.btnDownloadSig.disabled = false;
+  } catch (err) {
+    if (myGen !== sigGen) return;
+    console.error('Signature format error:', err);
+    state.sigResult = null;
+    els.btnClearSig.hidden = false;
     els.btnDownloadSig.disabled = true;
-    return;
+    els.sigStatusMsg.textContent = err?.message || 'Could not read signature image. Please upload a valid JPEG, PNG, or WebP.';
   }
-  const sctx = els.sigCanvas.getContext('2d');
-  sctx.clearRect(0, 0, els.sigCanvas.width, els.sigCanvas.height);
-  sctx.drawImage(res.canvas, 0, 0);
-  const kb = res.encoded.forensic.kb.toFixed(1);
-  els.sigCaption.textContent = `420 × 180 px · ${kb} KB Baseline JPEG · Pure #FFFFFF Background`;
-  els.sigStatusMsg.textContent = `Verified ready for GPSP 2.0 (${kb} KB — strictly under 100 KB limit).`;
-  els.btnDownloadSig.disabled = false;
 }
+
+const scheduleSignatureReprocess = () => {
+  clearTimeout(sigTimer);
+  sigTimer = setTimeout(() => reprocessSignature(), 150);
+};
 
 $('btn-upload-sig').addEventListener('click', () => els.sigInput.click());
 els.btnClearSig.addEventListener('click', clearSignatureSession);
+
+const sigDropBox = $('sig-drop-box');
+const sigStage = $('sig-stage');
+if (sigDropBox) {
+  sigDropBox.addEventListener('click', () => els.sigInput.click());
+  sigDropBox.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); els.sigInput.click(); }
+  });
+}
+if (sigStage) {
+  sigStage.addEventListener('dragover', (e) => { e.preventDefault(); sigStage.classList.add('drag-over'); });
+  sigStage.addEventListener('dragleave', () => sigStage.classList.remove('drag-over'));
+  sigStage.addEventListener('drop', (e) => {
+    e.preventDefault();
+    sigStage.classList.remove('drag-over');
+    const f = e.dataTransfer?.files?.[0];
+    if (f) { state.sigFile = f; reprocessSignature(); }
+  });
+}
+
 els.sigInput.addEventListener('change', (e) => {
   const f = e.target.files?.[0];
   if (f) { state.sigFile = f; reprocessSignature(); }
   e.target.value = '';
 });
-els.sigThresh.addEventListener('input', () => { els.sigThreshVal.textContent = els.sigThresh.value; reprocessSignature(); });
-els.sigContrast.addEventListener('input', () => { els.sigContrastVal.textContent = `${Number(els.sigContrast.value).toFixed(2)}×`; reprocessSignature(); });
+els.sigThresh.addEventListener('input', () => { els.sigThreshVal.textContent = els.sigThresh.value; scheduleSignatureReprocess(); });
+els.sigContrast.addEventListener('input', () => { els.sigContrastVal.textContent = `${Number(els.sigContrast.value).toFixed(2)}×`; scheduleSignatureReprocess(); });
 els.sigFilename.addEventListener('input', () => { els.sigFilenamePreview.textContent = sanitizeFilename(els.sigFilename.value, 'applicant_signature'); });
 els.btnDownloadSig.addEventListener('click', () => {
   if (!state.sigResult?.passed) return;

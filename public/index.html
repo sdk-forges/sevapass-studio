@@ -23,12 +23,6 @@
     content="Verify all 19 official Passport Seva (GPSP 2.0) + ISO/OFIQ rules locally in your browser. Zero uploads, deterministic Auto-Fix, exact 630×810 baseline JPEG."
   />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link
-    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
-    rel="stylesheet"
-  />
   <link rel="stylesheet" href="/css/styles.css" />
 </head>
 <body>
@@ -141,7 +135,7 @@
                 <!-- Biometric Guide Lines SVG -->
                 <svg class="guides-overlay" id="guides-overlay" viewBox="0 0 630 810" preserveAspectRatio="none" aria-hidden="true">
                   <rect id="guide-zone-rect" x="0" y="36" width="630" height="656" fill="rgba(5, 150, 105, 0.08)" />
-                  <line x1="315" y1="0" x2="315" y2="810" stroke="#0284c7" stroke-width="2" stroke-dasharray="7 6" />
+                  <line id="guide-center-x" x1="315" y1="0" x2="315" y2="810" stroke="#0284c7" stroke-width="2" stroke-dasharray="7 6" />
                   <line id="guide-crown" x1="0" y1="40" x2="630" y2="40" stroke="#059669" stroke-width="2.5" />
                   <line id="guide-eye" x1="0" y1="340" x2="630" y2="340" stroke="#f27405" stroke-width="2.5" stroke-dasharray="6 5" />
                   <line id="guide-chin" x1="0" y1="696" x2="630" y2="696" stroke="#059669" stroke-width="2.5" />
@@ -460,7 +454,7 @@
       <div class="sig-grid">
         <div class="panel-card">
           <div class="stage-header">
-            <strong style="font-size:0.9rem;">GPSP 2.0 Signature Preview (420×180 px)</strong>
+            <strong style="font-size:0.9rem;">GPSP 2.0 Signature Preview (600×200 px)</strong>
             <div class="stage-actions-top">
               <button class="btn-ghost" type="button" id="btn-upload-sig">Upload Signature Photo</button>
               <button class="btn-ghost btn-clear-session" type="button" id="btn-clear-sig" data-testid="btn-clear-sig" hidden title="Wipe signature from browser memory">
@@ -468,26 +462,26 @@
               </button>
             </div>
           </div>
-          <div class="sig-stage">
-            <input type="file" id="sig-input" accept="image/jpeg,image/png,image/webp" class="sr-only" />
-            <div class="sig-canvas-box">
-              <canvas id="sig-canvas" width="420" height="180"></canvas>
+          <div class="sig-stage" id="sig-stage">
+            <input type="file" id="sig-input" data-testid="sig-input" accept="image/jpeg,image/png,image/webp" class="sr-only" />
+            <div class="sig-canvas-box" id="sig-drop-box" role="button" tabindex="0" aria-label="Click or drop signature photo to format">
+              <canvas id="sig-canvas" width="600" height="200"></canvas>
             </div>
-            <div class="frame-caption" id="sig-caption">Sign with blue or black ballpoint pen on plain white paper, then upload a clear photo.</div>
+            <div class="frame-caption" id="sig-caption">Sign with blue or black ballpoint pen on plain white paper, then click or drop a photo here.</div>
           </div>
         </div>
 
         <div class="panel-card" style="padding:22px;">
           <h2 style="margin:0 0 6px;font-size:1.1rem;font-weight:800;">Handwritten Signature Formatter</h2>
           <p style="margin:0 0 18px;font-size:0.84rem;color:var(--ink-500);">
-            Auto-crops tightly around your signature, whitens paper to pure #FFFFFF, sharpens ink contrast, and guarantees a clean baseline JPEG under 100 KB.
+            Auto-crops tightly around your signature, whitens paper to pure #FFFFFF, smooths ink contrast, and guarantees a clean 600×200 baseline JPEG (10–95 KB).
           </p>
 
           <div class="control-group" style="margin-bottom:14px;">
             <label class="control-label" for="sig-thresh">
-              Paper Whitening Cutoff <code id="sig-thresh-val">195</code>
+              Paper Whitening Cutoff <code id="sig-thresh-val">190</code>
             </label>
-            <input type="range" id="sig-thresh" class="studio-slider" min="140" max="230" value="195" />
+            <input type="range" id="sig-thresh" class="studio-slider" min="110" max="240" value="190" />
           </div>
 
           <div class="control-group" style="margin-bottom:16px;">

@@ -1,5 +1,10 @@
 .git/
+.github/
 .env*
+.DS_Store
 verification/
+upload/
 node_modules/.cache/
 *.log
+*.bak
+README.md

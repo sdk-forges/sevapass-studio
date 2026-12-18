@@ -19,8 +19,8 @@ No photos or signatures ever leave your browser. No generative AI ever alters fa
   - Strips all `APP0..APP15` (`EXIF`/`XMP`/`ICC`/`Adobe`) and `COM` segments so stale rotation tags never leak.
   - Injects a clean 18-byte JFIF header (`457×457 DPI` for `35×45 mm` digital upload; `300×300 DPI` for `4×6` print sheets), guarantees Baseline DCT (`SOF0`), 3-channel sRGB, and binary-searches quality into the portal-safe KB window.
 - **4×6 Print Sheet (`1800×1200 @ 300 DPI`):** Tiles 6× `35×45 mm` (`413×531` px) photos with corner cut marks ready for physical PSK / VFS printing at 100% scale.
-- **Handwritten Signature Formatter (`<100 KB` JPEG):** Auto-crops ink bounds, whitens paper to `#FFFFFF`, deepens ink contrast, and outputs a clean baseline JPEG strictly under `100 KB`.
-- **Shared-Computer Privacy Wipe:** 1-click **Clear Photo** and **Clear Signature** buttons wipe in-memory canvases, raw file byte arrays, and previews immediately after download.
+- **Handwritten Signature Formatter (`600×200`, `10–95 KB` JPEG):** Auto-crops ink bounds, whitens paper to `#FFFFFF` with smooth anti-aliased strokes, deepens ink contrast, and outputs a verified `3:1` baseline JPEG cleanly inside the `10–100 KB` portal window.
+- **Zero Third-Party Requests & Shared-Computer Privacy Wipe:** Self-hosted WOFF2 fonts, on-device MediaPipe WASM/models (Brotli/Gzip compressed), strict CSP & HTTP security headers, and 1-click **Clear Photo** / **Clear Signature** memory wipe buttons.
 - **GPSP 2.0 Portal Guide & Error Decoder:** Step-by-step Desktop Chrome checklist and plain-English decoder for Passport Seva upload rejections.
 
 ---
@@ -28,29 +28,30 @@ No photos or signatures ever leave your browser. No generative AI ever alters fa
 ## Quick Start
 
 ```bash
-npm install
+npm ci
 npm start
-# Open http://localhost:8080 in Desktop Chrome
+# Open http://127.0.0.1:8080 in Desktop Chrome
 ```
 
 ---
 
-## 5-Gate 4-Layer Real-Browser Verification Harness
+## 6-Gate 4-Layer Portable Verification Harness
 
-The `verification/` directory contains a zero-mock Playwright/Chromium + OpenCV + MediaPipe + raw-byte JPEG verification suite covering **30 cases**:
-- **6 `PASS` cases:** Studio portrait, textured beige wall, iPhone EXIF `Orientation=6`, `600×600` square photo, `16:9` wide PNG, and RGBA transparent PNG (plus `4×6` `300 DPI` print sheet & bit-for-bit `SHA-256` determinism check).
+The `verification/` directory contains a zero-mock, 100% portable Playwright/Chromium + OpenCV + MediaPipe + raw-byte JPEG verification suite covering **40 portable checks** (runs cleanly on any fresh clone and in GitHub Actions CI):
+- **9 `PASS` cases:** Studio portrait, textured beige wall, iPhone EXIF `Orientation=6`, `600×600` square photo, `16:9` wide PNG, RGBA transparent PNG, traditional Indian bindi portrait, deep melanin skin tone, and crisp white dress shirt (plus `4×6` `300 DPI` print sheet & bit-for-bit `SHA-256` determinism check).
 - **10 `FIXABLE` cases:** Head tilt (`7.5°`), underexposure, side shadow, flat low dynamic range, warm tungsten cast (no false red-eye), forehead hot spots, red eyes, 4-way combo, overexposed bright photo, and cool fluorescent cast—verifying initial `FAIL`, `Auto-Fix All` convergence to `PASS`, and 4-layer oracle approval.
-- **12 `HARD_FAIL` adversarial cases:** Eyeglasses, dark sunglasses, open mouth/smile, Gaussian blur, `240×320` upscale trap, missing face, closed eyes, turned head, B&W monochrome (blocks fake tinting), multiple faces, clipped crown (blocks fake white padding), and `18°` extreme tilt.
-- **Check As-Is & Round-Trip Gates:** Verifies unedited failure diagnosis on raw non-`630×810` uploads -> 1-click transition to Prepare mode -> 4-layer `PASS`, plus round-trip `Check As-Is` verification (`19/19` + `7/7`) on an exported JPEG.
+- **13 `HARD_FAIL` adversarial cases:** Eyeglasses, dark sunglasses, open mouth/smile, Gaussian blur, `240×320` upscale trap, missing face, closed eyes, turned head, B&W monochrome (blocks fake tinting), multiple faces, clipped crown (blocks fake white padding), `18°` extreme tilt, and harsh overhead eye-socket shadow.
+- **Check As-Is & Round-Trip Gates:** Verifies unedited failure diagnosis on a repo-owned non-`630×810` portrait -> `Fix in Prepare` badges -> 1-click transition to Prepare mode -> 4-layer `PASS`, plus round-trip `Check As-Is` verification (`19/19` + `7/7`) on an exported JPEG.
+- **Gate 6 Production Security, UI & Workflow Checks:** Verifies `/health`, `/favicon.svg`, real `404`s (zero `node_modules` leakage), strict CSP & HTTP security headers, Brotli/Gzip `.wasm` compression (`<4 MB`), zero external network requests, active button contrast, `16:9` Check As-Is aspect ratio preservation, DOM XSS filename safety, interactive sliders + inline framing `Fix` + `Clear Photo`, HEIC error messaging, and end-to-end `600×200` Signature Tab export auditing.
 
 Run the suite:
 
 ```bash
 pip install playwright opencv-python-headless numpy mediapipe pillow
-python3 -u verification/verify_e2e.py --url http://127.0.0.1:8080 --start-cmd "node server.js"
+python3 -u verification/verify_e2e.py --url http://127.0.0.1:8080 --start-cmd "PORT=8080 node server.js"
 ```
 
-Outputs are written to `verification/out/report.json`, `verification/out/master_contact_sheet.png`, and `verification/out/master_autofix_sheet.png`.
+Outputs are written to `verification/out/report.json`, `verification/out/master_contact_sheet.png`, `verification/out/master_autofix_sheet.png`, and `verification/out/ui_v3_*.png`.
 
 ---
 
