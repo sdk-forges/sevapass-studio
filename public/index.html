@@ -4,29 +4,29 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#1a73e8" />
-  <title>SevaPass Studio — Indian Passport Photo 630×810 Verifier &amp; Studio</title>
+  <title>SevaPass Studio — Indian Passport Photo Verifier &amp; Formatter</title>
   <meta
     name="description"
-    content="Deterministic, 100% private in-browser Indian Passport Seva (GPSP 2.0) 19-rule ICAO photo verifier, Auto-Fix studio, 4×6 print sheet maker, and signature formatter."
+    content="100% private, in-browser Indian Passport photo verifier, 1-click Auto-Fix formatter, 4×6 print sheet maker, and signature tool."
   />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="SevaPass Studio" />
-  <meta property="og:title" content="SevaPass Studio — Indian Passport Photo 630×810 Verifier &amp; Studio" />
+  <meta property="og:title" content="SevaPass Studio — Indian Passport Photo Verifier &amp; Formatter" />
   <meta
     property="og:description"
-    content="100% private, in-browser Indian Passport Seva (GPSP 2.0) 630×810 photo verifier, Check Original auditor, 1-click Auto-Fix studio, 4×6 print sheet maker, and &lt;100 KB signature formatter."
+    content="Verify your photo against all 19 official Indian Passport rules locally in your browser, fix issues in one click, and download a ready-to-upload JPEG."
   />
   <meta name="twitter:card" content="summary" />
-  <meta name="twitter:title" content="SevaPass Studio — Indian Passport Photo 630×810 Verifier &amp; Studio" />
+  <meta name="twitter:title" content="SevaPass Studio — Indian Passport Photo Verifier &amp; Formatter" />
   <meta
     name="twitter:description"
-    content="Verify all 19 official Passport Seva (GPSP 2.0) + ISO/OFIQ rules locally in your browser. Zero uploads, deterministic Auto-Fix, exact 630×810 baseline JPEG."
+    content="Verify all 19 official Indian Passport photo rules locally in your browser with zero uploads and 1-click Auto-Fix."
   />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="stylesheet" href="/css/styles.css" />
 </head>
 <body>
-  <!-- Full-Width Sticky Minimal Topbar (Figma / Material 3 Symmetry) -->
+  <!-- Full-Width Sticky Minimal Topbar (2 Tabs Only: Passport Photo & Signature) -->
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
@@ -39,7 +39,7 @@
         </div>
         <div class="brand-text">
           <h1>SevaPass Studio</h1>
-          <span>GPSP 2.0</span>
+          <span>Indian Passport</span>
         </div>
       </div>
 
@@ -50,15 +50,12 @@
         <button class="mode-tab" role="tab" aria-selected="false" aria-controls="panel-signature" tabindex="-1" type="button" data-tab="signature" id="tab-btn-signature">
           Signature
         </button>
-        <button class="mode-tab" role="tab" aria-selected="false" aria-controls="panel-guide" tabindex="-1" type="button" data-tab="guide" id="tab-btn-guide">
-          Portal Guide
-        </button>
       </nav>
 
       <div class="topbar-right">
         <div class="engine-pill" id="engine-status-pill" aria-live="polite">
           <span class="engine-dot" aria-hidden="true"></span>
-          <span id="engine-status-text">Initializing verifier...</span>
+          <span id="engine-status-text">Loading verifier...</span>
         </div>
       </div>
     </div>
@@ -66,18 +63,18 @@
 
   <div class="app-shell">
     <!-- ==================================================================
-         TAB 1: PASSPORT PHOTO 630x810 STUDIO
+         TAB 1: PASSPORT PHOTO VERIFIER & STUDIO
          ================================================================== -->
     <main id="panel-photo" class="tab-panel active" role="tabpanel" aria-labelledby="tab-btn-photo">
       <div class="studio-grid">
-        <!-- Left Column: Focused Photo Canvas & Adjustments -->
+        <!-- Left Column: Focused Photo Stage & Optional Manual Controls -->
         <section class="panel-card" aria-label="Photo preview and adjustments">
           <div class="stage-header">
-            <div class="view-pills" role="group" aria-label="Preview mode">
-              <button class="view-pill active" id="view-digital" data-view="digital" disabled>Photo</button>
+            <div class="view-pills" role="group" aria-label="Preview view">
+              <button class="view-pill active" id="view-digital" data-view="digital" disabled>Preview</button>
               <button class="view-pill" id="view-guides" data-view="guides" disabled>Guides</button>
-              <button class="view-pill" id="view-split" data-view="split" disabled>Compare</button>
-              <button class="view-pill" id="view-print" data-view="print" disabled>4×6 Sheet</button>
+              <button class="view-pill" id="view-split" data-view="split" disabled>Before / After</button>
+              <button class="view-pill" id="view-print" data-view="print" disabled>Print Sheet</button>
             </div>
             <div class="stage-actions-top">
               <button class="btn-ghost" id="btn-replace-photo" type="button">
@@ -86,7 +83,7 @@
                   <polyline points="17 8 12 3 7 8" />
                   <line x1="12" y1="3" x2="12" y2="15" />
                 </svg>
-                Upload
+                <span id="lbl-replace-photo">Upload</span>
               </button>
               <button class="btn-ghost btn-clear-session" id="btn-clear-photo" data-testid="btn-clear-photo" type="button" hidden title="Wipe photo from browser memory">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
@@ -116,18 +113,18 @@
                   <line x1="12" y1="3" x2="12" y2="15" />
                 </svg>
               </div>
-              <h2>Upload a passport photo</h2>
+              <h2>Upload your passport photo</h2>
               <p>
-                Processed locally in your browser with zero uploads. Format to exact 630×810 JPEG or verify your original file as-is.
+                Verify your photo against all 19 official Indian Passport rules and fix framing, background, or lighting in one click.
               </p>
               <div class="drop-cta-row">
-                <button class="btn-primary-sm" type="button" id="btn-choose-file">Choose photo</button>
-                <button class="btn-saffron-sm" type="button" id="btn-try-sample">Try sample</button>
+                <button class="btn-primary-sm" type="button" id="btn-choose-file">Select Photo</button>
+                <button class="btn-saffron-sm" type="button" id="btn-try-sample">Try Sample</button>
               </div>
               <div class="spec-strip">
-                <span>630×810 JPEG</span>
-                <span>19 Passport Seva rules</span>
-                <span>100% local in browser</span>
+                <span>JPG, PNG, or WebP</span>
+                <span>19 official checks</span>
+                <span>100% private in browser</span>
               </div>
             </div>
 
@@ -135,6 +132,9 @@
             <div class="preview-frame-wrap" id="preview-frame-wrap">
               <div class="photo-frame" id="photo-frame">
                 <canvas id="preview-canvas" width="630" height="810"></canvas>
+
+                <!-- Subtle Verification Scan Beam -->
+                <div class="scan-beam" id="scan-beam" aria-hidden="true"></div>
 
                 <!-- Biometric Guide Lines SVG -->
                 <svg class="guides-overlay" id="guides-overlay" viewBox="0 0 630 810" preserveAspectRatio="none" aria-hidden="true">
@@ -156,8 +156,8 @@
                   <div class="split-divider" id="split-divider">
                     <div class="split-handle" aria-hidden="true">↔</div>
                   </div>
-                  <span class="split-badge left">ORIGINAL</span>
-                  <span class="split-badge right">VERIFIED</span>
+                  <span class="split-badge left">BEFORE</span>
+                  <span class="split-badge right">AFTER</span>
                   <input
                     type="range"
                     min="5"
@@ -165,7 +165,7 @@
                     value="50"
                     id="split-range"
                     class="split-range"
-                    aria-label="Compare original crop and verified output"
+                    aria-label="Compare before and after"
                   />
                 </div>
               </div>
@@ -179,15 +179,15 @@
             <!-- Active Processing Scrim -->
             <div class="processing-scrim" id="processing-scrim" aria-live="polite">
               <div class="spinner-ring" aria-hidden="true"></div>
-              <span id="processing-label">Checking all 19 Passport Seva rules...</span>
+              <span id="processing-label">Applying studio fixes...</span>
             </div>
           </div>
 
-          <!-- Clean Adjustment Controls Drawer -->
+          <!-- Manual Fine-Tuning Drawer -->
           <div class="studio-controls">
             <div class="adj-header-bar">
-              <div class="adj-tabs" role="tablist" aria-label="Adjustment controls">
-                <button class="adj-tab active" role="tab" aria-selected="true" aria-controls="adj-pane-framing" tabindex="0" type="button" data-adj-tab="framing" id="adj-tab-framing">Framing</button>
+              <div class="adj-tabs" role="tablist" aria-label="Fine-tuning controls">
+                <button class="adj-tab active" role="tab" aria-selected="true" aria-controls="adj-pane-framing" tabindex="0" type="button" data-adj-tab="framing" id="adj-tab-framing">Crop &amp; Background</button>
                 <button class="adj-tab" role="tab" aria-selected="false" aria-controls="adj-pane-lighting" tabindex="-1" type="button" data-adj-tab="lighting" id="adj-tab-lighting">Light &amp; Color</button>
               </div>
               <button class="btn-ghost" type="button" id="btn-reset-all" style="padding:4px 10px;font-size:0.74rem;" disabled>Reset</button>
@@ -202,7 +202,7 @@
                     <small>Replaces wall shadows while keeping facial pixels untouched</small>
                   </div>
                   <label class="switch">
-                    <input type="checkbox" id="toggle-clean-bg" checked />
+                    <input type="checkbox" id="toggle-clean-bg" disabled />
                     <span class="switch-track"></span>
                   </label>
                 </div>
@@ -238,7 +238,7 @@
 
               <div class="control-group full">
                 <label class="control-label" for="filename-input">
-                  Output Filename (ASCII only)
+                  Output Filename
                 </label>
                 <div class="filename-row">
                   <input
@@ -314,35 +314,14 @@
           </div>
         </section>
 
-        <!-- Right Column: Clean Verification Inspector & Download -->
-        <section class="panel-card audit-panel" aria-label="19-rule Passport Seva audit report">
-          <div class="audit-mode-bar" role="group" aria-label="Verification workflow mode">
-            <button
-              type="button"
-              class="audit-mode-btn active"
-              id="studio-mode-prepare"
-              data-studio-mode="prepare"
-              data-testid="studio-mode-prepare"
-            >
-              Prepare 630×810
-            </button>
-            <button
-              type="button"
-              class="audit-mode-btn"
-              id="studio-mode-check"
-              data-studio-mode="check"
-              data-testid="studio-mode-check"
-            >
-              Check Original
-            </button>
-          </div>
-
+        <!-- Right Column: Single Step-by-Step Verification & Fix Inspector (Zero Mode Tabs!) -->
+        <section class="panel-card audit-panel" aria-label="Passport photo verification report">
           <div
             class="verdict-banner"
             id="audit-status"
             data-testid="audit-status"
             data-status="IDLE"
-            data-mode="prepare"
+            data-stage="idle"
             data-run-seq="0"
             data-failed-codes=""
             data-fixable-only="false"
@@ -351,33 +330,42 @@
               <div class="verdict-title-wrap">
                 <div class="verdict-icon" id="verdict-icon" aria-hidden="true">○</div>
                 <div>
-                  <h2 class="verdict-title" id="verdict-title">Ready to verify</h2>
+                  <h2 class="verdict-title" id="verdict-title">Photo Verification</h2>
                   <p class="verdict-sub" id="verdict-sub">
-                    Upload a photo to check all 19 Passport Seva rules and JPEG requirements.
+                    Upload a photo on the left, then click Verify Photo.
                   </p>
                 </div>
               </div>
               <span class="verdict-score-badge" id="verdict-score">0 / 19</span>
             </div>
 
-            <div class="telemetry-pills" id="telemetry-pills"></div>
-
-            <!-- Concise Original Upload Note -->
-            <div class="raw-diagnosis-box" id="raw-diagnosis-box" data-testid="raw-diagnosis">
-              <span id="raw-diagnosis-text"></span>
+            <!-- Step 1 Primary CTA: Verify Photo -->
+            <div class="verify-cta-wrap" id="verify-cta-wrap">
               <button
                 type="button"
-                class="btn-switch-prepare"
-                id="btn-switch-to-prepare"
-                data-testid="btn-switch-to-prepare"
+                class="btn-verify-primary"
+                id="btn-verify-photo"
+                data-testid="btn-verify-photo"
+                disabled
               >
-                Fix in Prepare →
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                  <polyline points="9 12 11 14 15 10" />
+                </svg>
+                <span id="btn-verify-label">Verify Photo</span>
               </button>
             </div>
 
-            <!-- Single Primary Auto-Fix Bar -->
+            <!-- Animated Progress Track (Shown During Rule-by-Rule Check & Auto-Fix Transitions) -->
+            <div class="audit-progress-wrap" id="audit-progress-wrap" aria-hidden="true">
+              <div class="audit-progress-track">
+                <div class="audit-progress-fill" id="audit-progress-fill"></div>
+              </div>
+            </div>
+
+            <!-- Step 2 Primary CTA: Auto-Fix All (Shown When Fixable Issues Are Found) -->
             <div class="autofix-bar" id="autofix-bar">
-              <span id="autofix-label">Adjustments available</span>
+              <span id="autofix-label">All issues can be fixed automatically</span>
               <button
                 class="btn-autofix-all"
                 type="button"
@@ -387,63 +375,21 @@
                 Auto-Fix All
               </button>
             </div>
+
+            <!-- Verified Output Specs (Shown When 19/19 Pass) -->
+            <div class="telemetry-pills" id="telemetry-pills"></div>
           </div>
 
-          <!-- Single Clear Action List for Failed Rules (Hidden when Passed or Idle) -->
-          <div class="retake-box" id="retake-box">
-            <h3 class="retake-heading" id="retake-heading">Needs attention</h3>
-            <div class="retake-list" id="retake-list"></div>
-          </div>
-
-          <!-- Clean Verification Breakdown -->
-          <div class="checklist-body">
-            <div class="checklist-idle-state" aria-hidden="true">
-              <div class="idle-item">
-                <span class="idle-dot">1</span>
-                <div>
-                  <strong>Exact 630×810 Framing</strong>
-                  <span>Auto-crops to 35×45 mm ratio with 80–85% head height and centered eye line.</span>
-                </div>
-              </div>
-              <div class="idle-item">
-                <span class="idle-dot">2</span>
-                <div>
-                  <strong>Biometric Pose &amp; Expression</strong>
-                  <span>Verifies open eyes, closed mouth, frontal gaze, sharpness, and no glasses glare.</span>
-                </div>
-              </div>
-              <div class="idle-item">
-                <span class="idle-dot">3</span>
-                <div>
-                  <strong>Lighting &amp; Pure White Background</strong>
-                  <span>Audits exposure, shadows, color balance, dynamic range, and uniform #FFFFFF wall.</span>
-                </div>
-              </div>
-              <div class="idle-item">
-                <span class="idle-dot">4</span>
-                <div>
-                  <strong>Raw JPEG Byte Forensics</strong>
-                  <span>Guarantees baseline SOF0 JPEG, ≤250 KB size, sRGB color, and clean ASCII filename.</span>
-                </div>
-              </div>
+          <!-- Single Unified 19-Rule Compliance Checklist (Zero Duplicate Error Lists!) -->
+          <div class="checklist-body" id="checklist-body">
+            <div class="check-section-title">
+              <span id="bio-section-title">19 Official Passport Rules</span>
+              <span id="bio-count">Not checked</span>
             </div>
-
-            <div class="check-sections-wrap">
-              <div class="check-section-title">
-                <span id="bio-section-title">19 Official Passport Seva Rules</span>
-                <span id="bio-count">—</span>
-              </div>
-              <div class="check-list" id="biometric-checklist"></div>
-
-              <div class="check-section-title">
-                <span id="bin-section-title">JPEG File Verification</span>
-                <span id="bin-count">—</span>
-              </div>
-              <div class="check-list" id="binary-checklist"></div>
-            </div>
+            <div class="check-list" id="biometric-checklist"></div>
           </div>
 
-          <!-- Clean Sticky Download Dock -->
+          <!-- Step 3: Clean Sticky Download Dock -->
           <div class="download-dock">
             <div class="download-btn-row">
               <button
@@ -458,7 +404,7 @@
                   <polyline points="7 10 12 15 17 10" />
                   <line x1="12" y1="15" x2="12" y2="3" />
                 </svg>
-                Download 630×810 JPEG
+                Download Photo (JPG)
               </button>
               <button
                 class="btn-download-secondary"
@@ -476,7 +422,7 @@
               </button>
             </div>
             <div class="portal-tip-strip">
-              <span><strong>Portal tip:</strong> Upload to GPSP 2.0 from Desktop Chrome.</span>
+              <span><strong>Tip:</strong> Upload on Passport Seva using Desktop Chrome.</span>
               <span id="sha-pill" style="font-family:var(--font-mono);"></span>
             </div>
           </div>
@@ -485,7 +431,7 @@
     </main>
 
     <!-- ==================================================================
-         TAB 2: SIGNATURE FORMATTER (<100 KB GPSP 2.0)
+         TAB 2: SIGNATURE FORMATTER (<100 KB)
          ================================================================== -->
     <section id="panel-signature" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-signature">
       <div class="sig-grid">
@@ -544,90 +490,12 @@
       </div>
     </section>
 
-    <!-- ==================================================================
-         TAB 3: GPSP 2.0 PORTAL GUIDE & ERROR DECODER
-         ================================================================== -->
-    <section id="panel-guide" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-guide">
-      <div class="guide-grid">
-        <div class="panel-card guide-card">
-          <h2>First-Try GPSP 2.0 Upload Checklist</h2>
-          <p class="lead">
-            Passport Seva limits each application to <strong>12 total upload attempts</strong> across photo, signature, and documents. Prepare everything before logging in.
-          </p>
-          <div class="step-checklist">
-            <div class="step-row">
-              <span class="step-num">1</span>
-              <div>
-                <strong>Shoot from ~1.5 meters (5 feet) with rear camera</strong>
-                <span>Avoid selfie cameras and close-ups—wide-angle lens distortion triggers <code>Face Width Ratio</code> / <code>distortionCheck failed</code>.</span>
-              </div>
-            </div>
-            <div class="step-row">
-              <span class="step-num">2</span>
-              <div>
-                <strong>Remove all glasses &amp; face soft even light</strong>
-                <span>No eyeglasses of any kind, neutral expression, closed mouth, both eyes open, head straight.</span>
-              </div>
-            </div>
-            <div class="step-row">
-              <span class="step-num">3</span>
-              <div>
-                <strong>Verify 19/19 rules pass before opening the portal</strong>
-                <span>Use 1-click Auto-Fix for tilt, dim exposure, side shadows, warm color cast, low dynamic range, hot spots, or red eyes.</span>
-              </div>
-            </div>
-            <div class="step-row">
-              <span class="step-num">4</span>
-              <div>
-                <strong>Upload from Desktop Chrome (disable VPN/ad-blockers)</strong>
-                <span>Log in fresh and upload within 10 minutes to avoid session expiry or mobile-detection blocks.</span>
-              </div>
-            </div>
-            <div class="step-row">
-              <span class="step-num">5</span>
-              <div>
-                <strong>Print the exact same photo for VFS / physical forms</strong>
-                <span>Use the 4×6 print sheet (35×45 mm @ 300 DPI) at 100% scale—never use a different 2×2 square print.</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="panel-card guide-card">
-          <h2>Passport Seva Error Message Decoder</h2>
-          <p class="lead">What official GPSP 2.0 rejections mean—and how SevaPass Studio handles them.</p>
-          <div class="decoder-list">
-            <div class="decoder-item">
-              <span class="decoder-code">Image Ratio / Horizontal Position / Vertical Position / Face Length Ratio</span>
-              <p>SevaPass auto-crops any 1:1, 4:3, or 16:9 image to exact 7:9 (<code>630×810</code>) with head height ~81% and centered eye line—plus manual Zoom and X/Y Pan sliders.</p>
-            </div>
-            <div class="decoder-item">
-              <span class="decoder-code">Tilted Face / Bad Exposure / Bad Lighting / Low Dynamic / Unnatural Color</span>
-              <p>All 5 can be fixed deterministically in the browser via <strong>Auto-Fix All</strong> or the Light &amp; Color sliders, then re-verified live.</p>
-            </div>
-            <div class="decoder-item">
-              <span class="decoder-code">Hot Spots / Red Eyes / Non Uniform Background</span>
-              <p>Pure white <code>#FFFFFF</code> matting clears wall shadows and glare; Glare Recovery tames forehead hot spots; Red-Eye Removal clears flash pupils.</p>
-            </div>
-            <div class="decoder-item">
-              <span class="decoder-code">isMobileDeviceDetected failed</span>
-              <p>Portal rejected your browser/device—not your photo. Switch to Desktop Google Chrome, disable VPN, and clear portal cookies.</p>
-            </div>
-            <div class="decoder-item">
-              <span class="decoder-code">Mouth Open / Eye Closed / Non Frontal / Glasses Reflection / Blurred</span>
-              <p>These 5 require a fresh retake—SevaPass never uses generative AI to fake facial features, keeping your photo compliant with ICAO alteration rules.</p>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
     <footer class="studio-footer" role="contentinfo" data-testid="studio-footer">
       <p>
         <strong>100% Local Processing:</strong> Photos and signatures stay strictly in your browser memory and are never uploaded to any server. On shared computers, click <strong>Clear</strong> when finished.
       </p>
       <p class="footer-disclaimer">
-        <strong>Independent Tool Disclaimer:</strong> SevaPass Studio is an independent compliance helper and is not affiliated with, endorsed by, or connected to the Ministry of External Affairs (MEA), Government of India, Passport Seva (GPSP 2.0), TCS, or VFS Global. Final document acceptance rests solely with the issuing authority.
+        <strong>Independent Tool Disclaimer:</strong> SevaPass Studio is an independent compliance helper and is not affiliated with, endorsed by, or connected to the Ministry of External Affairs (MEA), Government of India, Passport Seva, TCS, or VFS Global. Final document acceptance rests solely with the issuing authority.
       </p>
     </footer>
   </div>

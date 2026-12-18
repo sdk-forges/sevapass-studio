@@ -51,109 +51,109 @@ export const BASE_FIXABLE_CODES = new Set([
 
 export const RULE_META = {
   MIN_RESOLUTION: {
-    name: 'Minimum Resolution',
+    name: 'Photo Size & Format',
     fixable: false,
-    fix: 'Use an original full-resolution camera photo (not a tiny thumbnail). Output is locked to 630×810 color baseline JPEG ≤250 KB.',
+    fix: 'Formats output to 630×810 px color JPEG under 250 KB (low-res thumbnails require a sharp full-size photo).',
   },
   IMAGE_RATIO: {
-    name: 'Image Ratio',
+    name: 'Portrait Proportions',
     fixable: true,
-    fix: 'Prepare mode auto-reframes any 1:1, 4:3, or 16:9 image to exact 7:9 (630×810) without stretching.',
+    fix: 'Reframes to exact 7:9 passport proportions (630×810 px) without stretching.',
   },
   FACE_LENGTH_RATIO: {
-    name: 'Face Length Ratio',
+    name: 'Head Height',
     fixable: true,
-    fix: 'Click Auto-Fix or adjust Head Scale so full head (10th-percentile hair crown to chin) fills 80–85% of frame height.',
+    fix: 'Scales framing so full head (top of hair to chin) fills 80–85% of the photo height.',
   },
   FACE_WIDTH_RATIO: {
-    name: 'Face Width Ratio',
+    name: 'Face Width & Distance',
     fixable: true,
-    fix: 'Click Auto-Fix or adjust Zoom so face fills 42–68% width & 0.28–0.58 area ratio (retake from 1.5 m if camera was too close).',
+    fix: 'Adjusts zoom so face fills 42–68% of frame width (retake from ~1.5 m if shot too close).',
   },
   HORIZONTAL_POSITION: {
-    name: 'Horizontal Position',
+    name: 'Horizontal Centering',
     fixable: true,
-    fix: 'Click Auto-Fix or adjust Horizontal Pan to center your eyes within ±3% of frame center.',
+    fix: 'Centers your face horizontally within ±3% of the frame.',
   },
   VERTICAL_POSITION: {
-    name: 'Vertical Position',
+    name: 'Headroom & Eye Level',
     fixable: true,
-    fix: 'Click Auto-Fix or adjust Vertical Headroom so crown is never cut off and eyes sit inside the ICAO biometric band.',
+    fix: 'Positions full hair crown inside the frame with eyes in the biometric band.',
   },
   NON_UNIFORM_BG: {
-    name: 'Non Uniform Background',
+    name: 'Pure White Background',
     fixable: true,
-    fix: 'Enable Studio Pure White Background (#FFFFFF) or raise Hair Edge Tightness to eliminate wall shadows, tint, and halos.',
+    fix: 'Replaces wall color, shadows, and edge tint with pure #FFFFFF white.',
   },
   TILTED_FACE: {
-    name: 'Tilted Face',
+    name: 'Head Straightness',
     fixable: true,
-    fix: 'Click Fix (Auto-Level) or use the Rotate slider to level your eyes within ±3° (tilts >14° require a fresh photo).',
+    fix: 'Levels head tilt within ±3° (tilts over 14° require a new photo).',
   },
   BAD_EXPOSURE: {
-    name: 'Bad Exposure',
+    name: 'Brightness & Exposure',
     fixable: true,
-    fix: 'Click Fix (Auto-Exposure) or adjust the Exposure slider for balanced, unclipped skin brightness.',
+    fix: 'Balances facial brightness without clipping highlights or shadows.',
   },
   BAD_LIGHTING: {
-    name: 'Bad Lighting',
+    name: 'Even Face Lighting',
     fixable: true,
-    fix: 'Click Fix (Balance Lighting) or adjust Side Shadow Fill to even out left/right cheek illumination.',
+    fix: 'Balances uneven left/right cheek lighting (harsh overhead eye shadows require a retake).',
   },
   LOW_DYNAMIC: {
-    name: 'Low Dynamic',
+    name: 'Contrast & Clarity',
     fixable: true,
-    fix: 'Click Fix (Auto-Contrast) or raise the Dynamic Contrast slider to restore crisp tonal depth.',
+    fix: 'Restores clear tonal contrast across facial features.',
   },
   UNNATURAL_COLOR: {
-    name: 'Unnatural Color',
+    name: 'Natural Skin Tone',
     fixable: true,
-    fix: 'Click Fix (Auto White-Balance) or adjust Color Warmth to remove yellow/blue room casts (B&W photos require a color retake).',
+    fix: 'Neutralizes warm or cool lighting color casts (B&W photos require a color photo).',
   },
   HOT_SPOTS: {
-    name: 'Hot Spots',
+    name: 'No Flash Glare',
     fixable: true,
-    fix: 'Click Fix (Highlight Recovery) to tame forehead/cheek glare while keeping eyes untouched, or retake without flash.',
+    fix: 'Softens bright forehead or nose glare while keeping eyes untouched.',
   },
   RED_EYES: {
-    name: 'Red Eyes',
+    name: 'No Red-Eye Effect',
     fixable: true,
-    fix: 'Click Fix (Red-Eye Neutralizer) to clear flash red-eye strictly inside detected pupils.',
+    fix: 'Neutralizes flash red-eye inside pupils.',
   },
   MOUTH_OPEN: {
-    name: 'Mouth Open',
+    name: 'Neutral Closed Mouth',
     fixable: false,
-    fix: 'Retake Required: keep lips firmly closed with a relaxed neutral expression (no smiling or visible teeth).',
+    fix: 'Keep lips gently closed with a neutral expression (no smiling or visible teeth).',
   },
   EYE_CLOSED: {
-    name: 'Eye Closed',
+    name: 'Both Eyes Open',
     fixable: false,
-    fix: 'Retake Required: keep both eyes fully open and looking directly into the camera lens.',
+    fix: 'Keep both eyes clearly open and looking directly into the camera.',
   },
   NON_FRONTAL: {
-    name: 'Non Frontal',
+    name: 'Looking Straight Ahead',
     fixable: false,
-    fix: 'Retake Required: face the camera squarely and look straight into the lens without turning your head or eyes.',
+    fix: 'Face the camera squarely and look straight into the lens.',
   },
   GLASSES_REFLECTION: {
-    name: 'Glasses Reflection',
+    name: 'No Eyeglasses',
     fixable: false,
-    fix: 'Retake Required: remove all eyeglasses and sunglasses (including thin/anti-glare frames) per ICAO/MEA rules.',
+    fix: 'Remove all eyeglasses and sunglasses before taking the photo.',
   },
   BLURRED: {
-    name: 'Blurred',
+    name: 'Sharp Focus',
     fixable: false,
-    fix: 'Retake Required: clean lens, use rear camera in good light, tap face to focus, and hold steady.',
+    fix: 'Use a clean rear camera in bright light, tap face to focus, and hold steady.',
   },
   NO_FACE_DETECTED: {
-    name: 'Single Face Present',
+    name: 'Single Person Visible',
     fixable: false,
-    fix: 'Retake Required: upload a clear front-facing portrait of one person.',
+    fix: 'Upload a clear front-facing portrait of one person.',
   },
   MULTIPLE_FACES: {
-    name: 'Single Face Present',
+    name: 'Single Person Visible',
     fixable: false,
-    fix: 'Retake Required: passport photos must show only the applicant (never a group photo).',
+    fix: 'Passport photos must show only one person.',
   },
 };
 
@@ -1060,7 +1060,7 @@ export class PassportStudioEngine {
       });
     };
 
-    // 1. Minimum Resolution & Format (+ ISO/IEC 29794-5 IED >= 90px check in Check As-Is)
+    // 1. Minimum Resolution & Format (+ ISO/IEC 29794-5 IED >= 90px check on untouched photos)
     const fW = fileMeta?.width ?? w;
     const fH = fileMeta?.height ?? h;
     const dimExact = fW === TARGET_W && fH === TARGET_H;
@@ -1068,22 +1068,51 @@ export class PassportStudioEngine {
     const sizeOk = kb >= 10 && kb <= 250;
     const fmtOk = fileMeta ? (fileMeta.baselineOk && fileMeta.chOk && fileMeta.orientOk) : true;
     const iedOk = !checkMinIed || ipdPx >= 90;
-    const minResPass = srcResOk && dimExact && sizeOk && fmtOk && iedOk;
+
+    const headHP10 = Math.max(1, chinY - crownP10Y);
+    const neededCropH = headHP10 / 0.824;
+    const neededCropW = neededCropH * (TARGET_W / TARGET_H);
+    const rawResFloorOk = !checkMinIed || (neededCropH >= 410 && neededCropW >= 315 && Math.min(w, h) >= 420 && ipdPx >= 82);
+    const effectiveSrcResOk = srcResOk && rawResFloorOk;
+
+    const rawSourceCrownClipped = sourceCrownClipped || crownTopY <= Math.max(2, h * 0.005);
+    let effectiveCropOob = cropOutOfBounds;
+    if (checkMinIed) {
+      let cTop = Math.min(crownP10Y - neededCropH * 0.062, crownTopY - neededCropH * 0.032);
+      if (cTop + neededCropH > h) {
+        const ov = cTop + neededCropH - h;
+        const maxUp = Math.max(0, crownTopY - cTop - neededCropH * 0.025);
+        cTop -= Math.min(ov, maxUp);
+      }
+      let botFg = false;
+      for (let x = Math.floor(w * 0.25); x < Math.ceil(w * 0.75); x++) {
+        if (catMask[(h - 1) * w + x] !== 0) { botFg = true; break; }
+      }
+      const botOob = (cTop + neededCropH - h) / neededCropH;
+      const topOob = -cTop / neededCropH;
+      const maxTightH = h - Math.max(0, crownTopY - h * 0.025);
+      const tightRatio = headHP10 / Math.max(1, maxTightH);
+      const canTighten = tightRatio >= 0.805 && tightRatio <= 0.848;
+      effectiveCropOob = (!canTighten && botFg && botOob > 0.025) || (rawSourceCrownClipped && topOob > 0.01);
+    }
+
+    const minResPass = effectiveSrcResOk && dimExact && sizeOk && fmtOk && iedOk;
     addRule(
       'MIN_RESOLUTION',
       minResPass,
-      !srcResOk
-        ? `Source too small (${fW}×${fH}, IED ${Math.round(ipdPx)}px)`
-        : !iedOk
-        ? `Inter-eye distance too small (${Math.round(ipdPx)}px < 90px)`
+      !effectiveSrcResOk
+        ? `Low resolution (${fW}×${fH}, eye span ${Math.round(ipdPx)}px)`
+        : !iedOk && dimExact
+        ? `Eye span too small (${Math.round(ipdPx)}px < 90px)`
         : !dimExact
-        ? `${fW}×${fH} px (must be 630×810)`
+        ? `${fW}×${fH} px (needs 630×810)`
+        : !sizeOk
+        ? `${kb.toFixed(1)} KB (needs 10–250 KB)`
         : !fmtOk
-        ? `${fileMeta.format || 'Invalid'} / EXIF / non-SOF0`
+        ? `${fileMeta.format || 'Non-standard'} (needs baseline JPG)`
         : `${fW}×${fH} · ${kb.toFixed(1)} KB`,
       '630×810 color baseline JPG · ≤250 KB',
-      // In As-Is mode, wrong dimensions on a large enough source ARE fixable in Prepare Studio!
-      !srcResOk || (!iedOk && dimExact) ? false : (!dimExact || !fmtOk || !sizeOk || !iedOk)
+      !effectiveSrcResOk || (!iedOk && dimExact) ? false : (!dimExact || !fmtOk || !sizeOk || !iedOk)
     );
 
     // 2. Image Ratio (7:9 exact)
@@ -1097,15 +1126,15 @@ export class PassportStudioEngine {
     );
 
     // 3. Face Length Ratio (PhotoPass exact 80-85% rounded on 10th-percentile crown -> chin!)
-    const headLenOk = !crownCutoff && !cropOutOfBounds && headPctRounded >= 80 && headPctRounded <= 85;
+    const headLenOk = !crownCutoff && !effectiveCropOob && headPctRounded >= 80 && headPctRounded <= 85;
     addRule(
       'FACE_LENGTH_RATIO',
       headLenOk,
       crownCutoff
         ? `Top of head cut off (${headHeightP10Pct.toFixed(0)}%)`
-        : `${headHeightP10Pct.toFixed(1)}% (PhotoPass ${headPctRounded}%)`,
+        : `${headHeightP10Pct.toFixed(1)}% (target 80–85%)`,
       '80–85% chin-to-crown',
-      !sourceCrownClipped && !cropOutOfBounds
+      !crownCutoff && !rawSourceCrownClipped && !effectiveCropOob
     );
 
     // 4. Face Width Ratio + GPSP 2.0 Face Ratio (0.26..0.60)
@@ -1145,8 +1174,8 @@ export class PassportStudioEngine {
     const crownMarginMin = Math.max(14, Math.round(h * 0.02));
     const crownMarginMax = Math.round(h * 0.13);
     const vertOk =
-      !sourceCrownClipped &&
-      !cropOutOfBounds &&
+      !rawSourceCrownClipped &&
+      !effectiveCropOob &&
       !crownCutoff &&
       eyeFromBotPct >= 46.0 &&
       eyeFromBotPct <= 66.0 &&
@@ -1156,11 +1185,13 @@ export class PassportStudioEngine {
     addRule(
       'VERTICAL_POSITION',
       vertOk,
-      bottomContinuity < 0.18
-        ? `Floating torso / bottom padded (${Math.round(bottomContinuity * 100)}%)`
+      crownCutoff || rawSourceCrownClipped
+        ? 'Top of hair cut off at edge'
+        : bottomContinuity < 0.18
+        ? `Torso cut off (${Math.round(bottomContinuity * 100)}%)`
         : `Eyes ${eyeFromBotPct.toFixed(0)}% · Crown ${Math.round(crownTopY)}px`,
       `Eyes 46–66% · Crown ${crownMarginMin}–${crownMarginMax}px`,
-      !sourceCrownClipped && !cropOutOfBounds
+      !crownCutoff && !rawSourceCrownClipped && !effectiveCropOob
     );
 
     // 7. Non Uniform Background (Dual Check: PhotoPass eroded check + strict un-eroded border & 1-4px halo chroma!)
@@ -1458,7 +1489,7 @@ export class PassportStudioEngine {
         ? `Overhead eye-socket shadow (Δ${Math.round(cheekAvgL - underEyeMean)})`
         : `Δ${lrDiff.toFixed(0)} (${(lrAsym * 100).toFixed(1)}%) · H=${histInt.toFixed(2)}`,
       'Asymmetry ≤ 16% · Even eye sockets',
-      !overheadShadow || !sideLightOk
+      !overheadShadow
     );
 
     // 11. Low Dynamic (foreground tonal range + skin std + OFIQ Shannon entropy)
@@ -1605,10 +1636,19 @@ export class PassportStudioEngine {
         failedCount: failedRuleCodes.length,
         failedLabels: evalRes.ruleChecks.filter((c) => !c.passed).map((c) => `${c.label} (${c.measured})`),
       },
-      exportResult: null,
+      exportResult: passed
+        ? {
+            blob: new Blob([rawBytes], { type: 'image/jpeg' }),
+            bytes: rawBytes,
+            forensic: rawAudit.forensic,
+            binaryChecks: rawAudit.checks,
+            allBinaryPassed: true,
+            filename: origFilename,
+          }
+        : null,
       rawCropCanvas: sourceCanvas,
       finalCanvas: sourceCanvas,
-      adjustments: { ...DEFAULT_ADJUSTMENTS },
+      adjustments: { ...DEFAULT_ADJUSTMENTS, cleanBackground: false },
     };
   }
 
@@ -1687,8 +1727,11 @@ export class PassportStudioEngine {
 
     // 8. Non Uniform Background
     if (shouldFix('NON_UNIFORM_BG')) {
-      next.cleanBackground = true;
-      next.edgeTightness = Math.max(currentAdj.edgeTightness ?? 58, 66);
+      if (!currentAdj.cleanBackground) {
+        next.cleanBackground = true;
+      } else {
+        next.edgeTightness = Math.max(currentAdj.edgeTightness ?? 58, 66);
+      }
     }
 
     // 9. Framing / Ratio / Position rules -> real measured deltas (never dead resets!)

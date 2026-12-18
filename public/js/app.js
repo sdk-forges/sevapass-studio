@@ -1,10 +1,9 @@
 /**
- * SevaPass Studio v3 UI Controller
- * Wires:
- *  - Dual modes: Prepare & Auto-Fix (630x810) vs Check As-Is (zero edits, mirrors photopass.ai/check + 19 rules + OFIQ)
- *  - Transparent Original Upload Diagnosis banner (never hides issues found on the uploaded file!)
- *  - Monotonic runSeq & concurrency guard (zero stale verdicts or overlapping WASM runs)
- *  - 1-click Auto-Fix All, per-rule inline Fix buttons, tabbed Studio Sliders, and strict fail-closed downloads
+ * SevaPass Studio — Unified Step-by-Step UI Controller
+ * Flow:
+ *  1. Upload photo -> displays untouched original photo at true aspect ratio + enables "Verify Photo"
+ *  2. Click "Verify Photo" -> animated rule-by-rule verification across all 19 official rules
+ *  3. Inspect issues -> click per-issue "Fix" or "Auto-Fix All" -> animated processing & re-verification -> Ready to Download
  */
 
 import {
@@ -18,8 +17,75 @@ import { sanitizeFilename } from './jpeg-forensic.js';
 
 const engine = new PassportStudioEngine();
 
+const CANONICAL_RULES = [
+  { code: 'MIN_RESOLUTION', expected: '630×810 px · color JPG ≤250 KB' },
+  { code: 'IMAGE_RATIO', expected: 'Exact 7:9 portrait proportions' },
+  { code: 'FACE_LENGTH_RATIO', expected: '80–85% chin-to-crown height' },
+  { code: 'FACE_WIDTH_RATIO', expected: '42–68% frame width' },
+  { code: 'HORIZONTAL_POSITION', expected: 'Centered within ±3%' },
+  { code: 'VERTICAL_POSITION', expected: 'Full crown visible · balanced eye level' },
+  { code: 'NON_UNIFORM_BG', expected: 'Plain pure white (#FFFFFF)' },
+  { code: 'TILTED_FACE', expected: 'Level within ±3.0°' },
+  { code: 'BAD_EXPOSURE', expected: 'Balanced facial brightness' },
+  { code: 'BAD_LIGHTING', expected: 'Even lighting · no harsh shadows' },
+  { code: 'LOW_DYNAMIC', expected: 'Clear tonal contrast' },
+  { code: 'UNNATURAL_COLOR', expected: 'True natural skin color' },
+  { code: 'HOT_SPOTS', expected: 'No bright flash glare' },
+  { code: 'RED_EYES', expected: 'Clear natural pupils' },
+  { code: 'MOUTH_OPEN', expected: 'Lips closed · neutral expression' },
+  { code: 'EYE_CLOSED', expected: 'Both eyes clearly open' },
+  { code: 'NON_FRONTAL', expected: 'Facing & looking straight ahead' },
+  { code: 'GLASSES_REFLECTION', expected: 'No eyeglasses or sunglasses' },
+  { code: 'BLURRED', expected: 'Sharp eyes and facial detail' },
+];
+
+const FRAMING_FORMAT_CODES = new Set([
+  'MIN_RESOLUTION',
+  'IMAGE_RATIO',
+  'FACE_LENGTH_RATIO',
+  'FACE_WIDTH_RATIO',
+  'HORIZONTAL_POSITION',
+  'VERTICAL_POSITION',
+  'RAW_FORMAT_JPEG',
+  'RAW_DIMENSIONS_630X810',
+  'RAW_ASPECT_RATIO',
+  'RAW_FILE_SIZE',
+  'RAW_COLOR_3CH',
+  'RAW_EXIF_ORIENTATION',
+  'RAW_FILENAME_ASCII',
+]);
+
+const OVERLAPPING_BINARY_CODES = new Set([
+  'RAW_FORMAT_JPEG',
+  'RAW_DIMENSIONS_630X810',
+  'RAW_ASPECT_RATIO',
+  'RAW_FILE_SIZE',
+  'RAW_COLOR_3CH',
+  'RAW_EXIF_ORIENTATION',
+  'JPEG_BASELINE_SOF0',
+  'EXACT_DIMENSIONS',
+  'FILE_SIZE_BOUNDS',
+  'COLOR_3CH_SRGB',
+  'EXIF_STRIPPED',
+  'JFIF_DPI_INJECTED',
+]);
+
+const BINARY_META = {
+  RAW_FILENAME_ASCII: {
+    name: 'Clean File Name',
+    fixable: true,
+    fix: 'Renames output to clean lowercase ASCII letters, numbers, and underscores (.jpg).',
+  },
+  FILENAME_ASCII_CLEAN: {
+    name: 'Clean File Name',
+    fixable: true,
+    fix: 'Renames output to clean lowercase ASCII letters, numbers, and underscores (.jpg).',
+  },
+};
+
 const state = {
-  studioMode: 'prepare', // 'prepare' | 'check'
+  isFormatted: false,      // false while displaying untouched uploaded file; true after Fix / Auto-Fix / manual adjustment
+  rawBgFailed: null,       // remembers whether untouched background failed NON_UNIFORM_BG
   sourceCanvas: null,
   rawBytes: null,
   origWidth: 0,
@@ -28,16 +94,19 @@ const state = {
   lastResult: null,
   printSheetResult: null,
   viewMode: 'digital',
-  adj: { ...DEFAULT_ADJUSTMENTS },
+  adj: { ...DEFAULT_ADJUSTMENTS, cleanBackground: false },
   sigFile: null,
   sigResult: null,
   busy: false,
+  opToken: 0,
   runSeq: 0,
   pendingRunLabel: null,
   pendingFile: null,
 };
 
 let sliderTimer = null;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function escapeHtml(val) {
   return String(val ?? '')
@@ -46,6 +115,16 @@ function escapeHtml(val) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+function getCheckMeta(code, fallbackObj = null) {
+  if (RULE_META[code]) return RULE_META[code];
+  if (BINARY_META[code]) return BINARY_META[code];
+  return {
+    name: fallbackObj?.label || code.replace(/_/g, ' '),
+    fixable: Boolean(fallbackObj?.fixable),
+    fix: fallbackObj ? `Measured ${fallbackObj.measured}; expected ${fallbackObj.expected}.` : 'Adjust or retake photo.',
+  };
 }
 
 const $ = (id) => document.getElementById(id);
@@ -59,6 +138,7 @@ const els = {
   photoFrame: $('photo-frame'),
   previewCanvas: $('preview-canvas'),
   beforeCanvas: $('before-canvas'),
+  scanBeam: $('scan-beam'),
   guidesOverlay: $('guides-overlay'),
   splitLayer: $('split-layer'),
   splitBeforeWrap: $('split-before-wrap'),
@@ -68,16 +148,9 @@ const els = {
   processingLabel: $('processing-label'),
   captionDims: $('caption-dims'),
   captionLatency: $('caption-latency'),
-
-  // Mode buttons & Raw Diagnosis
-  btnModePrepare: $('studio-mode-prepare'),
-  btnModeCheck: $('studio-mode-check'),
-  rawDiagBox: $('raw-diagnosis-box'),
-  rawDiagText: $('raw-diagnosis-text'),
-  btnSwitchPrepare: $('btn-switch-to-prepare'),
+  lblReplacePhoto: $('lbl-replace-photo'),
   btnClearPhoto: $('btn-clear-photo'),
   bioSectionTitle: $('bio-section-title'),
-  binSectionTitle: $('bin-section-title'),
 
   // Adjustments
   toggleCleanBg: $('toggle-clean-bg'),
@@ -112,17 +185,18 @@ const els = {
   verdictTitle: $('verdict-title'),
   verdictSub: $('verdict-sub'),
   verdictScore: $('verdict-score'),
+  verifyCtaWrap: $('verify-cta-wrap'),
+  btnVerifyPhoto: $('btn-verify-photo'),
+  btnVerifyLabel: $('btn-verify-label'),
+  auditProgressWrap: $('audit-progress-wrap'),
+  auditProgressFill: $('audit-progress-fill'),
   telemetryPills: $('telemetry-pills'),
   autofixBar: $('autofix-bar'),
   autofixLabel: $('autofix-label'),
   btnAutofixAll: $('btn-autofix-all'),
-  retakeBox: $('retake-box'),
-  retakeHeading: $('retake-heading'),
-  retakeList: $('retake-list'),
+  checklistBody: $('checklist-body'),
   biometricList: $('biometric-checklist'),
-  binaryList: $('binary-checklist'),
   bioCount: $('bio-count'),
-  binCount: $('bin-count'),
   btnDownloadDigital: $('download-digital'),
   btnDownloadPrint: $('download-print4x6'),
   shaPill: $('sha-pill'),
@@ -200,7 +274,7 @@ function syncSlidersFromState() {
   els.sliderContrast.value = String(a.contrast);
   els.contrastVal.textContent = `${a.contrast > 0 ? '+' : ''}${a.contrast}`;
   els.sliderWarmth.value = String(a.warmth);
-  els.warmthVal.textContent = a.wbGains ? 'Auto WB' : `${a.warmth > 0 ? '+' : ''}${a.warmth}`;
+  els.warmthVal.textContent = a.wbGains ? 'Auto' : `${a.warmth > 0 ? '+' : ''}${a.warmth}`;
   els.sliderHighlights.value = String(a.highlightRecovery);
   els.highlightsVal.textContent = `${a.highlightRecovery}%`;
   els.sliderEdge.value = String(a.edgeTightness);
@@ -208,46 +282,151 @@ function syncSlidersFromState() {
   els.toggleRedEye.checked = Boolean(a.fixRedEyes);
 }
 
-function setProcessing(active, label = 'Auditing all 19 Passport Seva + OFIQ rules & JPEG bytes...') {
-  state.busy = active;
-  els.processingLabel.textContent = label;
-  els.processingScrim.classList.toggle('active', active);
-  if (active) {
-    els.auditStatus.dataset.status = 'PROCESSING';
-    els.auditStatus.dataset.failedCodes = '';
-    els.btnDownloadDigital.disabled = true;
-    els.btnDownloadPrint.disabled = true;
-    els.btnAutofixAll.disabled = true;
-  }
-}
-
-function renderCheckList(container, checks) {
-  container.innerHTML = '';
-  const ordered = [...checks].sort((a, b) => Number(a.passed) - Number(b.passed));
-  for (const c of ordered) {
+/**
+ * Render all 19 rules in calm neutral pending state (before Verify Photo is clicked).
+ */
+function renderPendingChecklist() {
+  els.biometricList.innerHTML = '';
+  for (const r of CANONICAL_RULES) {
+    const meta = getCheckMeta(r.code);
     const row = document.createElement('div');
-    row.className = `check-row ${c.passed ? 'pass' : 'fail'}`;
-
+    row.className = 'check-row pending';
+    row.dataset.ruleCode = r.code;
     row.innerHTML = `
       <div class="check-left">
-        <span class="check-badge" aria-hidden="true">${c.passed ? '✓' : '✕'}</span>
+        <span class="check-badge" aria-hidden="true">○</span>
         <div>
-          <span class="check-name">${escapeHtml(c.label)}</span>
-          <span class="check-expected">${escapeHtml(c.expected)}</span>
+          <span class="check-name">${escapeHtml(meta.name)}</span>
+          <span class="check-expected">${escapeHtml(r.expected)}</span>
         </div>
       </div>
       <div class="check-right">
-        <span class="check-measured">${escapeHtml(c.measured)}</span>
+        <span class="check-measured">Pending</span>
       </div>
     `;
-    container.appendChild(row);
+    els.biometricList.appendChild(row);
   }
 }
 
-function updateGuidesOverlay(guides, canvasW, canvasH, isCheck = false) {
+/**
+ * Merge 19 official rules with any non-overlapping file-level failures (e.g. non-ASCII filename)
+ * so there is ONE clean, deduplicated checklist with zero contradictory scores.
+ */
+function buildUnifiedChecks(res) {
+  const list = res.ruleChecks.map((c) => {
+    const meta = getCheckMeta(c.code, c);
+    return {
+      code: c.code,
+      label: meta.name,
+      expected: c.expected,
+      measured: c.measured,
+      passed: Boolean(c.passed),
+      fixable: Boolean(c.fixable),
+      guidance: meta.fix,
+    };
+  });
+
+  const failedRuleSet = new Set(res.ruleChecks.filter((c) => !c.passed).map((c) => c.code));
+  for (const b of res.binaryChecks || []) {
+    if (b.passed) continue;
+    if (OVERLAPPING_BINARY_CODES.has(b.code) && (failedRuleSet.has('MIN_RESOLUTION') || failedRuleSet.has('IMAGE_RATIO'))) {
+      continue;
+    }
+    const meta = getCheckMeta(b.code, b);
+    list.push({
+      code: b.code,
+      label: meta.name,
+      expected: b.expected,
+      measured: b.measured,
+      passed: false,
+      fixable: Boolean(b.fixable),
+      guidance: meta.fix,
+    });
+  }
+  return list;
+}
+
+function createCheckRowElement(item, { stateMode = 'final', showActions = true } = {}) {
+  const row = document.createElement('div');
+  row.dataset.ruleCode = item.code;
+
+  if (stateMode === 'pending') {
+    row.className = 'check-row pending';
+    row.innerHTML = `
+      <div class="check-left">
+        <span class="check-badge" aria-hidden="true">○</span>
+        <div>
+          <span class="check-name">${escapeHtml(item.label)}</span>
+          <span class="check-expected">${escapeHtml(item.expected)}</span>
+        </div>
+      </div>
+      <div class="check-right">
+        <span class="check-measured">Waiting</span>
+      </div>
+    `;
+    return row;
+  }
+
+  if (stateMode === 'checking') {
+    row.className = 'check-row checking';
+    row.innerHTML = `
+      <div class="check-left">
+        <span class="check-badge" aria-hidden="true"></span>
+        <div>
+          <span class="check-name">${escapeHtml(item.label)}</span>
+          <span class="check-expected">${escapeHtml(item.expected)}</span>
+        </div>
+      </div>
+      <div class="check-right">
+        <span class="check-measured">Checking…</span>
+      </div>
+    `;
+    return row;
+  }
+
+  if (item.passed) {
+    row.className = 'check-row pass';
+    row.innerHTML = `
+      <div class="check-left">
+        <span class="check-badge" aria-hidden="true">✓</span>
+        <div>
+          <span class="check-name">${escapeHtml(item.label)}</span>
+          <span class="check-expected">${escapeHtml(item.expected)}</span>
+        </div>
+      </div>
+      <div class="check-right">
+        <span class="check-measured">${escapeHtml(item.measured)}</span>
+      </div>
+    `;
+    return row;
+  }
+
+  row.className = `check-row fail ${item.fixable ? 'fixable' : ''}`;
+  const actionHtml = !showActions
+    ? ''
+    : item.fixable
+    ? `<button class="btn-inline-fix" type="button" data-fix-code="${escapeHtml(item.code)}">Fix</button>`
+    : `<span class="tag-retake">Retake photo</span>`;
+
+  row.innerHTML = `
+    <div class="check-left">
+      <span class="check-badge" aria-hidden="true">${item.fixable ? '!' : '✕'}</span>
+      <div>
+        <span class="check-name">${escapeHtml(item.label)}</span>
+        <span class="check-guidance">${escapeHtml(item.measured)} — ${escapeHtml(item.guidance)}</span>
+      </div>
+    </div>
+    <div class="check-right">
+      ${actionHtml}
+    </div>
+  `;
+  return row;
+}
+
+function updateGuidesOverlay(guides, canvasW, canvasH, isRaw = false) {
   if (!guides) return;
-  const vbW = isCheck ? Math.max(1, canvasW) : TARGET_W;
-  const vbH = isCheck ? Math.max(1, canvasH) : TARGET_H;
+  const vbW = isRaw ? Math.max(1, canvasW) : TARGET_W;
+  const vbH = isRaw ? Math.max(1, canvasH) : TARGET_H;
   els.guidesOverlay.setAttribute('viewBox', `0 0 ${vbW} ${vbH}`);
 
   const sy = vbH / Math.max(1, canvasH);
@@ -301,17 +480,38 @@ function updateGuidesOverlay(guides, canvasW, canvasH, isCheck = false) {
   }
 }
 
+function drawUntouchedSourcePreview() {
+  if (!state.sourceCanvas) return;
+  const cw = Math.max(1, state.sourceCanvas.width);
+  const ch = Math.max(1, state.sourceCanvas.height);
+  const maxW = 480;
+  const maxH = 441;
+  const fitScale = Math.min(maxW / cw, maxH / ch);
+  els.photoFrame.classList.remove('print-mode');
+  els.photoFrame.style.width = `${Math.max(120, Math.round(cw * fitScale))}px`;
+  els.photoFrame.style.height = `${Math.max(120, Math.round(ch * fitScale))}px`;
+  els.previewCanvas.width = cw;
+  els.previewCanvas.height = ch;
+  const pctx = els.previewCanvas.getContext('2d');
+  pctx.drawImage(state.sourceCanvas, 0, 0);
+  const kb = state.rawBytes ? (state.rawBytes.length / 1024).toFixed(1) : '0';
+  els.captionDims.textContent = `Uploaded photo · ${state.origWidth} × ${state.origHeight} px · ${kb} KB`;
+}
+
 async function applyViewMode(mode) {
   state.viewMode = mode;
   for (const btn of viewButtons) btn.classList.toggle('active', btn.dataset.view === mode);
   const res = state.lastResult;
-  if (!res || !res.finalCanvas) return;
+  if (!res || !res.finalCanvas) {
+    if (state.sourceCanvas) drawUntouchedSourcePreview();
+    return;
+  }
 
-  const isCheck = res.mode === 'check';
-  const isPrint = !isCheck && mode === 'print';
+  const isRaw = res.mode === 'check';
+  const isPrint = mode === 'print' && res.passed;
   els.photoFrame.classList.toggle('print-mode', isPrint);
-  els.guidesOverlay.classList.toggle('visible', mode === 'guides');
-  els.splitLayer.classList.toggle('visible', !isCheck && mode === 'split');
+  els.guidesOverlay.classList.toggle('visible', mode === 'guides' && Boolean(res.guides));
+  els.splitLayer.classList.toggle('visible', !isRaw && mode === 'split');
 
   const pctx = els.previewCanvas.getContext('2d');
   if (isPrint) {
@@ -324,19 +524,8 @@ async function applyViewMode(mode) {
     els.previewCanvas.height = state.printSheetResult.canvas.height;
     pctx.drawImage(state.printSheetResult.canvas, 0, 0);
     els.captionDims.textContent = `1800 × 1200 px · 4×6 in @ 300 DPI (${state.printSheetResult.encoded.forensic.kb.toFixed(0)} KB)`;
-  } else if (isCheck) {
-    // Preserve exact uploaded aspect ratio in Check As-Is mode (never stretch 1:1 or 16:9 into 7:9!)
-    const cw = Math.max(1, res.finalCanvas.width);
-    const ch = Math.max(1, res.finalCanvas.height);
-    const maxW = 480;
-    const maxH = 441;
-    const fitScale = Math.min(maxW / cw, maxH / ch);
-    els.photoFrame.style.width = `${Math.max(120, Math.round(cw * fitScale))}px`;
-    els.photoFrame.style.height = `${Math.max(120, Math.round(ch * fitScale))}px`;
-    els.previewCanvas.width = cw;
-    els.previewCanvas.height = ch;
-    pctx.drawImage(res.finalCanvas, 0, 0);
-    els.captionDims.textContent = `UNMODIFIED UPLOAD · ${state.origWidth} × ${state.origHeight} px`;
+  } else if (isRaw) {
+    drawUntouchedSourcePreview();
   } else {
     els.photoFrame.style.width = '';
     els.photoFrame.style.height = '';
@@ -349,124 +538,105 @@ async function applyViewMode(mode) {
       els.beforeCanvas.height = TARGET_H;
       bctx.drawImage(res.rawCropCanvas, 0, 0);
     }
-    els.captionDims.textContent = `PREPARED OUTPUT · 630 × 810 px · 35×45 mm @ 457 DPI`;
+    els.captionDims.textContent = `630 × 810 px · 35×45 mm @ 457 DPI`;
   }
 }
 
-async function renderResult(res, elapsedSec) {
+async function renderSettledResult(res, elapsedSec) {
   state.lastResult = res;
   state.printSheetResult = null;
   state.runSeq += 1;
   syncSlidersFromState();
 
-  const isCheck = res.mode === 'check';
-  const hasPreview = Boolean(res.finalCanvas);
+  const isRaw = res.mode === 'check';
+  const hasPreview = Boolean(res.finalCanvas || state.sourceCanvas);
   els.dropzone.style.display = hasPreview ? 'none' : 'block';
   els.previewWrap.classList.toggle('visible', hasPreview);
   els.btnClearPhoto.hidden = !hasPreview;
+  els.lblReplacePhoto.textContent = hasPreview ? 'Replace' : 'Upload';
 
+  const hasGuides = Boolean(res.guides);
   for (const btn of viewButtons) {
-    if (isCheck) {
-      btn.disabled = !hasPreview || (btn.dataset.view !== 'digital' && btn.dataset.view !== 'guides');
-    } else {
-      btn.disabled = !hasPreview || (btn.dataset.view === 'print' && !res.passed);
-    }
+    const v = btn.dataset.view;
+    if (v === 'digital') btn.disabled = !hasPreview;
+    else if (v === 'guides') btn.disabled = !hasPreview || !hasGuides;
+    else if (v === 'split') btn.disabled = !hasPreview || isRaw;
+    else if (v === 'print') btn.disabled = !hasPreview || !res.passed;
   }
-  for (const ctrl of allAdjustmentControls) ctrl.disabled = !hasPreview || isCheck;
 
-  if (hasPreview) {
-    updateGuidesOverlay(res.guides, res.finalCanvas.width, res.finalCanvas.height, isCheck);
-    const desiredView = isCheck && (state.viewMode === 'split' || state.viewMode === 'print')
-      ? 'digital'
-      : state.viewMode === 'print' && !res.passed
-      ? 'digital'
-      : state.viewMode;
+  const singleFaceOk = !res.failedCodes.includes('NO_FACE_DETECTED') && !res.failedCodes.includes('MULTIPLE_FACES');
+  for (const ctrl of allAdjustmentControls) ctrl.disabled = !hasPreview || !singleFaceOk;
+
+  if (hasPreview && res.finalCanvas) {
+    updateGuidesOverlay(res.guides, res.finalCanvas.width, res.finalCanvas.height, isRaw);
+    const desiredView =
+      (isRaw && state.viewMode === 'split') || (!res.passed && state.viewMode === 'print')
+        ? 'digital'
+        : state.viewMode;
     await applyViewMode(desiredView);
-    els.captionLatency.textContent = `Verified in ${elapsedSec.toFixed(2)}s`;
+    if (typeof elapsedSec === 'number') {
+      els.captionLatency.textContent = `Checked in ${elapsedSec.toFixed(1)}s`;
+    }
+  } else {
+    els.guidesOverlay.classList.remove('visible');
+    els.splitLayer.classList.remove('visible');
   }
 
-  const fixableCount = res.fixableFailedCodes?.length || 0;
-  const unfixableCount = res.unfixableFailedCodes?.length || 0;
+  const unifiedChecks = buildUnifiedChecks(res);
+  const totalChecks = unifiedChecks.length;
+  const passCount = unifiedChecks.filter((c) => c.passed).length;
+  const fixableItems = unifiedChecks.filter((c) => !c.passed && c.fixable);
+  const unfixableItems = unifiedChecks.filter((c) => !c.passed && !c.fixable);
+  const fixableCount = fixableItems.length;
+  const unfixableCount = unfixableItems.length;
   const fixableOnly = !res.passed && fixableCount > 0 && unfixableCount === 0;
 
-  els.auditStatus.dataset.mode = res.mode;
+  els.auditStatus.dataset.stage = isRaw ? 'verified' : 'formatted';
   els.auditStatus.dataset.status = res.status;
   els.auditStatus.dataset.failedCodes = res.failedCodes.join(',');
   els.auditStatus.dataset.fixableOnly = String(fixableOnly);
   els.auditStatus.dataset.runSeq = String(state.runSeq);
 
-  els.bioSectionTitle.textContent = isCheck
-    ? '19 Official Rules (Original File)'
-    : '19 Official Rules';
-  els.binSectionTitle.textContent = isCheck
-    ? 'Original File Verification'
-    : 'JPEG File Verification';
+  els.verifyCtaWrap.hidden = true;
+  els.auditProgressWrap.classList.remove('visible');
+  els.verdictScore.textContent = `${passCount} / ${totalChecks}`;
+  els.bioSectionTitle.textContent = res.passed
+    ? '19 Official Passport Rules'
+    : `${totalChecks - passCount} Issue${totalChecks - passCount === 1 ? '' : 's'} Found · ${passCount} Passed`;
+  els.bioCount.textContent = `${passCount}/${totalChecks} passed`;
 
-  const rulePass = res.ruleChecks.filter((c) => c.passed).length;
-  const binPass = res.binaryChecks.filter((c) => c.passed).length;
-  const totalPass = rulePass + binPass;
-  const totalChecks = res.ruleChecks.length + res.binaryChecks.length;
-  els.verdictScore.textContent = isCheck && res.binaryChecks.length
-    ? `${totalPass} / ${totalChecks}`
-    : `${rulePass} / ${res.ruleChecks.length}`;
-  els.bioCount.textContent = `${rulePass}/${res.ruleChecks.length}`;
-  els.binCount.textContent = res.binaryChecks.length ? `${binPass}/${res.binaryChecks.length}` : 'Pending';
-
-  renderCheckList(els.biometricList, res.ruleChecks);
-  renderCheckList(els.binaryList, res.binaryChecks);
-
-  // Concise Original Upload Note
-  if (isCheck) {
-    if (!res.passed) {
-      els.rawDiagText.innerHTML = `<strong>Original file:</strong> ${res.failedCodes.length} check${res.failedCodes.length === 1 ? '' : 's'} failed without editing.`;
-      els.btnSwitchPrepare.classList.toggle('visible', unfixableCount === 0);
-      els.rawDiagBox.classList.add('visible');
-    } else {
-      els.rawDiagBox.classList.remove('visible');
-      els.btnSwitchPrepare.classList.remove('visible');
-    }
-  } else if (res.rawDiagnosis?.rawIssues?.length) {
-    const issueStr = escapeHtml(res.rawDiagnosis.rawIssues.join(' · '));
-    els.rawDiagText.innerHTML = `<strong>Original file:</strong> ${issueStr}. ${res.passed ? 'Fixed in the 630×810 output — download the new file below.' : 'See items below.'}`;
-    els.btnSwitchPrepare.classList.remove('visible');
-    els.rawDiagBox.classList.add('visible');
-  } else {
-    els.rawDiagBox.classList.remove('visible');
-    els.btnSwitchPrepare.classList.remove('visible');
+  // Sort unfixable (retake) failures first, then fixable failures, then passed rules
+  const rankCheck = (item) => (item.passed ? 2 : item.fixable ? 1 : 0);
+  const sortedChecks = [...unifiedChecks].sort((a, b) => rankCheck(a) - rankCheck(b));
+  els.biometricList.innerHTML = '';
+  for (const item of sortedChecks) {
+    els.biometricList.appendChild(createCheckRowElement(item, { stateMode: 'final', showActions: true }));
   }
+  els.checklistBody?.scrollTo?.({ top: 0 });
 
   if (res.passed) {
     els.verdictIcon.textContent = '✓';
-    els.verdictTitle.textContent = isCheck
-      ? 'Original photo passes all checks'
-      : 'Ready for Passport Seva';
-    els.verdictSub.textContent = isCheck
-      ? 'Your file already meets all 19 rules and JPEG requirements.'
-      : 'All 19 official rules and JPEG checks passed.';
+    els.verdictTitle.textContent = 'Verified & Ready to Upload';
+    els.verdictSub.textContent = 'All 19 official Indian Passport rules passed.';
     els.autofixBar.classList.remove('visible');
     els.btnAutofixAll.disabled = true;
-    els.retakeBox.classList.remove('visible');
-    els.retakeList.innerHTML = '';
 
     const m = res.metrics;
     els.telemetryPills.innerHTML = `
       <span class="t-pill">${m.width}×${m.height} px</span>
       <span class="t-pill">${m.kb.toFixed(1)} KB</span>
-      <span class="t-pill">${m.dpi || 457} DPI</span>
-      <span class="t-pill">SOF0 Baseline</span>
       <span class="t-pill">Head ${m.headPctRounded ?? Math.round(m.headHeightPct)}%</span>
-      <span class="t-pill">Roll ${m.eyeRollDeg >= 0 ? '+' : ''}${m.eyeRollDeg}°</span>
+      <span class="t-pill">Tilt ${m.eyeRollDeg >= 0 ? '+' : ''}${m.eyeRollDeg}°</span>
+      <span class="t-pill">Pure White #FFFFFF</span>
     `;
 
-    if (isCheck) {
-      els.btnDownloadDigital.disabled = true;
-      els.btnDownloadPrint.disabled = true;
-      els.shaPill.textContent = 'Verified as-is';
-    } else {
-      els.btnDownloadDigital.disabled = false;
-      els.btnDownloadPrint.disabled = false;
+    els.btnDownloadDigital.disabled = !res.exportResult;
+    els.btnDownloadPrint.disabled = false;
+    if (res.exportResult?.bytes) {
       const hash = await shortSha256(res.exportResult.bytes);
       els.shaPill.textContent = hash ? `SHA-256: ${hash}…` : '';
+    } else {
+      els.shaPill.textContent = '';
     }
   } else {
     els.telemetryPills.innerHTML = '';
@@ -474,74 +644,24 @@ async function renderResult(res, elapsedSec) {
     els.btnDownloadDigital.disabled = true;
     els.btnDownloadPrint.disabled = true;
 
-    if (isCheck) {
-      els.verdictIcon.textContent = '✕';
-      els.verdictTitle.textContent =
-        unfixableCount === 0
-          ? 'Original file needs adjustments'
-          : `Original file failed (${res.failedCodes.length})`;
-      els.verdictSub.textContent =
-        unfixableCount === 0
-          ? 'Switch to Prepare 630×810 to fix framing, size, or lighting automatically.'
-          : `${unfixableCount} biometric issue${unfixableCount === 1 ? '' : 's'} cannot be fixed automatically. Please take a new photo.`;
-      els.autofixBar.classList.remove('visible');
-      els.btnAutofixAll.disabled = true;
-      els.retakeHeading.textContent = 'Needs attention';
-    } else if (fixableOnly) {
+    if (fixableOnly) {
       els.verdictIcon.textContent = '!';
-      els.verdictTitle.textContent = `${fixableCount} quick fix${fixableCount === 1 ? '' : 'es'} available`;
-      els.verdictSub.textContent = 'Apply Auto-Fix below or fine-tune using sliders on the left.';
-      els.autofixLabel.textContent = `${fixableCount} adjustment${fixableCount === 1 ? '' : 's'} can be applied automatically`;
-      els.btnAutofixAll.textContent = `Auto-Fix All (${fixableCount})`;
+      els.verdictTitle.textContent = `${fixableCount} Issue${fixableCount === 1 ? '' : 's'} Found`;
+      els.verdictSub.textContent = 'Fix individual items below or click Auto-Fix All.';
+      els.autofixLabel.textContent = `Fix ${fixableCount === 1 ? 'this issue' : `all ${fixableCount} issues`} automatically`;
+      els.btnAutofixAll.textContent = fixableCount === 1 ? 'Auto-Fix Issue' : `Auto-Fix All (${fixableCount})`;
       els.autofixBar.classList.add('visible');
       els.btnAutofixAll.disabled = false;
-      els.retakeHeading.textContent = 'Fixable adjustments';
     } else {
       els.verdictIcon.textContent = '✕';
-      els.verdictTitle.textContent = 'New photo needed';
-      els.verdictSub.textContent = `${unfixableCount} biometric rule${unfixableCount === 1 ? '' : 's'} failed and cannot be corrected automatically.`;
-      if (fixableCount > 0) {
-        els.autofixLabel.textContent = `${fixableCount} secondary adjustment${fixableCount === 1 ? '' : 's'} available`;
-        els.btnAutofixAll.textContent = `Fix ${fixableCount} Secondary`;
-        els.autofixBar.classList.add('visible');
-        els.btnAutofixAll.disabled = false;
-      } else {
-        els.autofixBar.classList.remove('visible');
-        els.btnAutofixAll.disabled = true;
-      }
-      els.retakeHeading.textContent = 'Needs attention';
+      els.verdictTitle.textContent = 'New Photo Needed';
+      els.verdictSub.textContent =
+        unfixableCount === 1
+          ? '1 requirement cannot be fixed by editing and requires a retake.'
+          : `${unfixableCount} requirements cannot be fixed by editing and require a retake.`;
+      els.autofixBar.classList.remove('visible');
+      els.btnAutofixAll.disabled = true;
     }
-
-    els.retakeList.innerHTML = '';
-    for (const code of res.failedCodes) {
-      const ruleObj = res.ruleChecks.find((r) => r.code === code);
-      const binObj = res.binaryChecks.find((b) => b.code === code);
-      const meta = RULE_META[code] || {
-        name: binObj?.label || code.replace(/_/g, ' '),
-        fixable: Boolean(binObj?.fixable),
-        fix: binObj ? `Measured ${binObj.measured}; expected ${binObj.expected}.` : 'Adjust or retake photo.',
-      };
-      const canFixInPrepare = Boolean(ruleObj ? ruleObj.fixable : binObj ? binObj.fixable : meta.fixable);
-      const isItemFixable = !isCheck && canFixInPrepare;
-      const item = document.createElement('div');
-      item.className = `retake-item ${isItemFixable || (isCheck && canFixInPrepare) ? 'fixable' : ''}`;
-      const measuredPrefix = ruleObj ? `${escapeHtml(ruleObj.measured)} — ` : '';
-      item.innerHTML = `
-        <div>
-          <strong>${escapeHtml(meta.name)}</strong>
-          <span>${measuredPrefix}${escapeHtml(meta.fix)}</span>
-        </div>
-        ${
-          isItemFixable
-            ? `<button class="btn-inline-fix" type="button" data-fix-code="${escapeHtml(code)}">Fix</button>`
-            : isCheck
-            ? `<span class="tag-retake">${canFixInPrepare ? 'Fix in Prepare' : 'Retake'}</span>`
-            : `<span class="tag-retake">Retake</span>`
-        }
-      `;
-      els.retakeList.appendChild(item);
-    }
-    els.retakeBox.classList.add('visible');
   }
 }
 
@@ -556,35 +676,194 @@ function drainPendingWork() {
   if (state.pendingRunLabel) {
     const nextLabel = state.pendingRunLabel;
     state.pendingRunLabel = null;
-    runPipeline(nextLabel);
+    runManualPipeline(nextLabel);
   }
 }
 
-async function runPipeline(label) {
-  if (!state.sourceCanvas || !engine.ready) return null;
-  if (state.busy) {
-    state.pendingRunLabel = label || 'Re-verifying updated adjustments...';
-    return null;
-  }
+/**
+ * Step 1 -> Step 2: User clicks "Verify Photo".
+ * Audits the uploaded photo untouched and plays a smooth rule-by-rule verification sweep.
+ */
+async function verifyUploadedPhoto() {
+  if (!state.sourceCanvas || state.busy) return;
+  clearTimeout(sliderTimer);
+  const myToken = ++state.opToken;
+  state.busy = true;
   const t0 = performance.now();
-  const modeLabel =
-    label ||
-    (state.studioMode === 'check'
-      ? 'Checking original upload As-Is (zero edits)...'
-      : 'Preparing 630×810 & auditing all 19 Passport Seva + OFIQ rules...');
-  setProcessing(true, modeLabel);
+
+  els.auditStatus.dataset.status = 'PROCESSING';
+  els.auditStatus.dataset.failedCodes = '';
+  els.btnVerifyPhoto.disabled = true;
+  els.verifyCtaWrap.hidden = true;
+  els.autofixBar.classList.remove('visible');
+  els.telemetryPills.innerHTML = '';
+  els.btnDownloadDigital.disabled = true;
+  els.btnDownloadPrint.disabled = true;
+
+  els.verdictIcon.textContent = '◎';
+  els.verdictTitle.textContent = 'Starting verification…';
+  els.verdictSub.textContent = 'Checking photo geometry, lighting, and file format…';
+  els.verdictScore.textContent = '0 / 19';
+  els.auditProgressFill.style.width = '4%';
+  els.auditProgressWrap.classList.add('visible');
+  els.scanBeam.classList.add('active');
+
+  try {
+    if (!engine.ready) {
+      await engine.init((msg) => { els.engineText.textContent = msg; });
+    }
+    await new Promise((r) => requestAnimationFrame(r));
+
+    const res = await engine.auditUploadedAsIs(
+      state.sourceCanvas,
+      state.rawBytes,
+      state.origFilename,
+      state.origWidth,
+      state.origHeight
+    );
+    if (myToken !== state.opToken || state.pendingFile) return;
+
+    state.rawBgFailed = res.failedCodes.includes('NON_UNIFORM_BG');
+    const unifiedChecks = buildUnifiedChecks(res);
+    const total = unifiedChecks.length;
+
+    // Render rows in canonical order for top-to-bottom sequential rule scan
+    els.biometricList.innerHTML = '';
+    const rowEls = unifiedChecks.map((item) => {
+      const el = createCheckRowElement(item, { stateMode: 'pending', showActions: false });
+      els.biometricList.appendChild(el);
+      return el;
+    });
+    els.checklistBody?.scrollTo?.({ top: 0 });
+
+    const stepDelayMs = total <= 2 ? 260 : 46;
+    let passedSoFar = 0;
+
+    for (let i = 0; i < total; i++) {
+      if (myToken !== state.opToken || state.pendingFile) return;
+      const item = unifiedChecks[i];
+      const checkingEl = createCheckRowElement(item, { stateMode: 'checking', showActions: false });
+      rowEls[i].replaceWith(checkingEl);
+      rowEls[i] = checkingEl;
+
+      els.verdictTitle.textContent = `Checking rule ${i + 1} of ${total}…`;
+      els.verdictSub.textContent = item.label;
+      els.bioCount.textContent = `Checking ${i + 1}/${total}`;
+      els.auditProgressFill.style.width = `${Math.round(((i + 0.5) / total) * 100)}%`;
+
+      await sleep(stepDelayMs);
+      if (myToken !== state.opToken || state.pendingFile) return;
+
+      if (item.passed) passedSoFar += 1;
+      const doneEl = createCheckRowElement(item, { stateMode: 'final', showActions: false });
+      rowEls[i].replaceWith(doneEl);
+      rowEls[i] = doneEl;
+      els.verdictScore.textContent = `${passedSoFar} / ${total}`;
+      els.auditProgressFill.style.width = `${Math.round(((i + 1) / total) * 100)}%`;
+    }
+
+    await sleep(160);
+    if (myToken !== state.opToken || state.pendingFile) return;
+
+    const elapsed = (performance.now() - t0) / 1000;
+    await renderSettledResult(res, elapsed);
+  } catch (err) {
+    console.error('Verification error:', err);
+    if (myToken === state.opToken && !state.pendingFile) {
+      state.runSeq += 1;
+      els.auditStatus.dataset.status = 'FAIL';
+      els.auditStatus.dataset.failedCodes = 'PROCESSING_ERROR';
+      els.auditStatus.dataset.runSeq = String(state.runSeq);
+      els.verdictIcon.textContent = '!';
+      els.verdictTitle.textContent = 'Could not verify photo';
+      els.verdictSub.textContent = err?.message || 'Please try a standard JPEG or PNG portrait.';
+    }
+  } finally {
+    els.scanBeam.classList.remove('active');
+    els.auditProgressWrap.classList.remove('visible');
+    if (myToken === state.opToken) {
+      state.busy = false;
+      drainPendingWork();
+    }
+  }
+}
+
+/**
+ * Step 2 -> Step 3: User clicks per-issue "Fix" or "Auto-Fix All".
+ * Shows smooth Processing -> Re-verifying -> Completed transition.
+ */
+async function runAutoFix(targetCode = null) {
+  if (!state.sourceCanvas || !state.lastResult || state.busy) return;
+  clearTimeout(sliderTimer);
+  state.pendingRunLabel = null;
+  const myToken = ++state.opToken;
+  state.busy = true;
+  const t0 = performance.now();
+
+  const targetLabel = targetCode ? getCheckMeta(targetCode).name : null;
+  els.auditStatus.dataset.status = 'PROCESSING';
+  els.auditStatus.dataset.failedCodes = '';
+  els.btnAutofixAll.disabled = true;
+  els.btnDownloadDigital.disabled = true;
+  els.btnDownloadPrint.disabled = true;
+
+  // Highlight targeted failed rows as actively fixing
+  const previouslyFailedCodes = new Set(state.lastResult.failedCodes || []);
+  document.querySelectorAll('#biometric-checklist .check-row.fail').forEach((row) => {
+    const rCode = row.dataset.ruleCode;
+    if (!targetCode || rCode === targetCode || (FRAMING_FORMAT_CODES.has(targetCode) && FRAMING_FORMAT_CODES.has(rCode))) {
+      row.className = 'check-row checking';
+      const badge = row.querySelector('.check-badge');
+      if (badge) badge.textContent = '';
+      const right = row.querySelector('.check-right');
+      if (right) right.innerHTML = '<span class="check-measured">Fixing…</span>';
+    }
+  });
+
+  // Beat 1: Applying Studio Fixes
+  els.processingLabel.textContent = targetLabel ? `Fixing ${targetLabel}…` : 'Applying studio fixes…';
+  els.processingScrim.classList.add('active');
+  els.verdictIcon.textContent = '◎';
+  els.verdictTitle.textContent = targetLabel ? `Fixing ${targetLabel}…` : 'Applying Fixes…';
+  els.verdictSub.textContent = 'Formatting photo and adjusting pixels locally…';
+  els.auditProgressFill.style.width = '42%';
+  els.auditProgressWrap.classList.add('visible');
+
   try {
     await new Promise((r) => requestAnimationFrame(r));
-    const res =
-      state.studioMode === 'check'
-        ? await engine.auditUploadedAsIs(
-            state.sourceCanvas,
-            state.rawBytes,
-            state.origFilename,
-            state.origWidth,
-            state.origHeight
-          )
-        : await engine.processPhoto(state.sourceCanvas, {
+
+    const computeFixes = async () => {
+      let res = state.lastResult;
+      const wasUnformatted = !state.isFormatted;
+
+      if (wasUnformatted) {
+        state.isFormatted = true;
+        if (!targetCode || targetCode === 'NON_UNIFORM_BG' || state.rawBgFailed === false) {
+          state.adj.cleanBackground = true;
+        }
+        res = await engine.processPhoto(state.sourceCanvas, {
+          ...state.adj,
+          filename: sanitizeFilename(els.filenameInput.value),
+          rawBytes: state.rawBytes,
+          origFilename: state.origFilename,
+          origWidth: state.origWidth,
+          origHeight: state.origHeight,
+        });
+      }
+
+      if (!wasUnformatted || !targetCode || !FRAMING_FORMAT_CODES.has(targetCode) || res.failedCodes.includes(targetCode)) {
+        const maxPasses = targetCode ? 2 : 3;
+        for (let pass = 0; pass < maxPasses; pass++) {
+          if (myToken !== state.opToken || state.pendingFile) break;
+          const fixableLeft = targetCode
+            ? (res.failedCodes.includes(targetCode) ? [targetCode] : [])
+            : (res.fixableFailedCodes || []);
+          if (!fixableLeft.length) break;
+          const prevJson = JSON.stringify(state.adj);
+          const nextAdj = engine.computeAutoFix(res, state.adj, targetCode);
+          if (JSON.stringify(nextAdj) === prevJson) break;
+          state.adj = nextAdj;
+          res = await engine.processPhoto(state.sourceCanvas, {
             ...state.adj,
             filename: sanitizeFilename(els.filenameInput.value),
             rawBytes: state.rawBytes,
@@ -592,14 +871,108 @@ async function runPipeline(label) {
             origWidth: state.origWidth,
             origHeight: state.origHeight,
           });
-    // If a newer file arrived mid-run, skip rendering stale results and immediately process the newer file
-    if (state.pendingFile) return null;
+          if (res.passed) break;
+        }
+      }
+      return res;
+    };
+
+    const [res] = await Promise.all([computeFixes(), sleep(420)]);
+    if (myToken !== state.opToken || state.pendingFile) return;
+
+    // Beat 2: Reveal updated canvas & animate re-verification sweep to Completed
+    els.processingScrim.classList.remove('active');
+    state.lastResult = res;
+    await applyViewMode(state.viewMode === 'print' && !res.passed ? 'digital' : state.viewMode);
+
+    els.verdictTitle.textContent = 'Re-verifying updated photo…';
+    els.verdictSub.textContent = 'Confirming all 19 official compliance checks…';
+    els.auditProgressFill.style.width = '78%';
+
+    const unifiedAfter = buildUnifiedChecks(res);
+    const newlyFixed = unifiedAfter.filter((c) => c.passed && previouslyFailedCodes.has(c.code));
+    const perRowDelay = newlyFixed.length > 0 ? Math.min(90, Math.max(45, Math.round(360 / newlyFixed.length))) : 240;
+
+    if (newlyFixed.length > 0) {
+      for (let i = 0; i < newlyFixed.length; i++) {
+        if (myToken !== state.opToken || state.pendingFile) return;
+        const fixedItem = newlyFixed[i];
+        const existingRow = els.biometricList.querySelector(`[data-rule-code="${CSS.escape(fixedItem.code)}"]`);
+        if (existingRow) {
+          existingRow.replaceWith(createCheckRowElement(fixedItem, { stateMode: 'final', showActions: false }));
+        }
+        els.auditProgressFill.style.width = `${Math.round(78 + ((i + 1) / newlyFixed.length) * 22)}%`;
+        await sleep(perRowDelay);
+      }
+    } else {
+      els.auditProgressFill.style.width = '100%';
+      await sleep(perRowDelay);
+    }
+
+    await sleep(140);
+    if (myToken !== state.opToken || state.pendingFile) return;
+
     const elapsed = (performance.now() - t0) / 1000;
-    await renderResult(res, elapsed);
+    await renderSettledResult(res, elapsed);
+  } catch (err) {
+    console.error('Auto-Fix error:', err);
+    if (myToken === state.opToken && !state.pendingFile) {
+      state.runSeq += 1;
+      els.auditStatus.dataset.status = 'FAIL';
+      els.auditStatus.dataset.failedCodes = 'AUTOFIX_ERROR';
+      els.auditStatus.dataset.runSeq = String(state.runSeq);
+      els.verdictTitle.textContent = 'Could not apply adjustment';
+      els.verdictSub.textContent = err?.message || 'Unexpected adjustment error.';
+    }
+  } finally {
+    els.processingScrim.classList.remove('active');
+    els.auditProgressWrap.classList.remove('visible');
+    if (myToken === state.opToken) {
+      state.busy = false;
+      drainPendingWork();
+    }
+  }
+}
+
+/**
+ * Fast responsive re-audit when user drags manual fine-tuning sliders or clicks Reset.
+ */
+async function runManualPipeline(label = 'Updating preview & re-checking…') {
+  if (!state.sourceCanvas || !engine.ready) return null;
+  if (state.busy) {
+    state.pendingRunLabel = label;
+    return null;
+  }
+  const myToken = ++state.opToken;
+  state.busy = true;
+  state.isFormatted = true;
+  const t0 = performance.now();
+
+  els.processingLabel.textContent = label;
+  els.processingScrim.classList.add('active');
+  els.auditStatus.dataset.status = 'PROCESSING';
+  els.auditStatus.dataset.failedCodes = '';
+  els.btnDownloadDigital.disabled = true;
+  els.btnDownloadPrint.disabled = true;
+  els.btnAutofixAll.disabled = true;
+
+  try {
+    await new Promise((r) => requestAnimationFrame(r));
+    const res = await engine.processPhoto(state.sourceCanvas, {
+      ...state.adj,
+      filename: sanitizeFilename(els.filenameInput.value),
+      rawBytes: state.rawBytes,
+      origFilename: state.origFilename,
+      origWidth: state.origWidth,
+      origHeight: state.origHeight,
+    });
+    if (myToken !== state.opToken || state.pendingFile) return null;
+    const elapsed = (performance.now() - t0) / 1000;
+    await renderSettledResult(res, elapsed);
     return res;
   } catch (err) {
     console.error('Pipeline error:', err);
-    if (!state.pendingFile) {
+    if (myToken === state.opToken && !state.pendingFile) {
       state.runSeq += 1;
       els.auditStatus.dataset.status = 'FAIL';
       els.auditStatus.dataset.failedCodes = 'PROCESSING_ERROR';
@@ -607,79 +980,14 @@ async function runPipeline(label) {
       els.verdictIcon.textContent = '!';
       els.verdictTitle.textContent = 'Could not process image';
       els.verdictSub.textContent = err?.message || 'Please try a standard JPEG or PNG portrait.';
-      els.btnDownloadDigital.disabled = true;
-      els.btnDownloadPrint.disabled = true;
     }
     return null;
   } finally {
-    setProcessing(false);
-    drainPendingWork();
-  }
-}
-
-async function runAutoFix(targetCode = null) {
-  if (!state.sourceCanvas || !state.lastResult || state.busy || state.studioMode !== 'prepare') return;
-  clearTimeout(sliderTimer);
-  state.pendingRunLabel = null;
-  const t0 = performance.now();
-  setProcessing(
-    true,
-    targetCode
-      ? `Applying fix for ${RULE_META[targetCode]?.name || targetCode}...`
-      : 'Running deterministic Auto-Fix & re-verifying final 630×810 JPEG...'
-  );
-  try {
-    await new Promise((r) => requestAnimationFrame(r));
-    const maxPasses = targetCode ? 2 : 3;
-    let res = state.lastResult;
-    for (let pass = 0; pass < maxPasses; pass++) {
-      if (state.pendingFile) return;
-      const fixableLeft = targetCode
-        ? res.failedCodes.includes(targetCode) ? [targetCode] : []
-        : res.fixableFailedCodes || [];
-      if (!fixableLeft.length) break;
-      const prevJson = JSON.stringify(state.adj);
-      const nextAdj = engine.computeAutoFix(res, state.adj, targetCode);
-      if (JSON.stringify(nextAdj) === prevJson) break; // prevent infinite no-op loop
-      state.adj = nextAdj;
-      res = await engine.processPhoto(state.sourceCanvas, {
-        ...state.adj,
-        filename: sanitizeFilename(els.filenameInput.value),
-        rawBytes: state.rawBytes,
-        origFilename: state.origFilename,
-        origWidth: state.origWidth,
-        origHeight: state.origHeight,
-      });
-      if (res.passed) break;
+    els.processingScrim.classList.remove('active');
+    if (myToken === state.opToken) {
+      state.busy = false;
+      drainPendingWork();
     }
-    if (state.pendingFile) return;
-    const elapsed = (performance.now() - t0) / 1000;
-    await renderResult(res, elapsed);
-  } catch (err) {
-    console.error('Auto-Fix error:', err);
-    if (!state.pendingFile) {
-      state.runSeq += 1;
-      els.auditStatus.dataset.status = 'FAIL';
-      els.auditStatus.dataset.failedCodes = 'AUTOFIX_ERROR';
-      els.auditStatus.dataset.runSeq = String(state.runSeq);
-      els.verdictTitle.textContent = 'Auto-Fix failed';
-      els.verdictSub.textContent = err?.message || 'Unexpected adjustment error.';
-    }
-  } finally {
-    setProcessing(false);
-    drainPendingWork();
-  }
-}
-
-function setStudioMode(mode) {
-  if (mode !== 'prepare' && mode !== 'check') return;
-  clearTimeout(sliderTimer);
-  state.studioMode = mode;
-  els.btnModePrepare.classList.toggle('active', mode === 'prepare');
-  els.btnModeCheck.classList.toggle('active', mode === 'check');
-  els.auditStatus.dataset.mode = mode;
-  if (state.sourceCanvas) {
-    runPipeline();
   }
 }
 
@@ -691,44 +999,105 @@ async function handlePhotoFile(file) {
     state.pendingRunLabel = null;
     return;
   }
+  const myToken = ++state.opToken;
+  state.busy = true;
+
   if (!engine.ready) {
     await engine.init((msg) => { els.engineText.textContent = msg; });
   }
-  setProcessing(true, 'Decoding upright pixels & reading raw file bytes...');
+  els.processingLabel.textContent = 'Loading photo…';
+  els.processingScrim.classList.add('active');
+
   try {
     const decoded = await engine.decodeUploadedFile(file);
+    if (myToken !== state.opToken) return;
+
     state.sourceCanvas = decoded.canvas;
     state.rawBytes = decoded.rawBytes;
     state.origWidth = decoded.origWidth;
     state.origHeight = decoded.origHeight;
     state.origFilename = decoded.origFilename;
-    state.adj = { ...DEFAULT_ADJUSTMENTS };
+    state.isFormatted = false;
+    state.rawBgFailed = null;
+    state.lastResult = null;
+    state.printSheetResult = null;
+    state.viewMode = 'digital';
+    state.adj = { ...DEFAULT_ADJUSTMENTS, cleanBackground: false };
     syncSlidersFromState();
-    setProcessing(false);
-    if (state.pendingFile) {
-      drainPendingWork();
-      return;
+
+    // Display exact uploaded photo untouched at its real aspect ratio
+    els.dropzone.style.display = 'none';
+    els.previewWrap.classList.add('visible');
+    els.btnClearPhoto.hidden = false;
+    els.lblReplacePhoto.textContent = 'Replace';
+    els.guidesOverlay.classList.remove('visible');
+    els.splitLayer.classList.remove('visible');
+    drawUntouchedSourcePreview();
+    els.captionLatency.textContent = '';
+
+    for (const btn of viewButtons) {
+      btn.classList.toggle('active', btn.dataset.view === 'digital');
+      btn.disabled = btn.dataset.view !== 'digital';
     }
-    await runPipeline();
-  } catch (err) {
-    console.error('Image decode error:', err);
+    for (const ctrl of allAdjustmentControls) ctrl.disabled = true;
+
+    // Ready for Step 1: Click "Verify Photo"
     state.runSeq += 1;
-    setProcessing(false);
-    els.auditStatus.dataset.status = 'FAIL';
-    els.auditStatus.dataset.failedCodes = 'DECODE_ERROR';
+    els.auditStatus.dataset.stage = 'ready';
+    els.auditStatus.dataset.status = 'READY';
+    els.auditStatus.dataset.failedCodes = '';
+    els.auditStatus.dataset.fixableOnly = 'false';
     els.auditStatus.dataset.runSeq = String(state.runSeq);
-    els.verdictIcon.textContent = '!';
-    els.verdictTitle.textContent = 'Unsupported or unreadable file';
-    els.verdictSub.textContent = err?.message || 'Please upload a valid JPEG, PNG, or WebP photograph.';
+
+    els.verdictIcon.textContent = '◎';
+    els.verdictTitle.textContent = 'Ready to Verify';
+    els.verdictSub.textContent = 'Click Verify Photo below to check all 19 official Indian Passport rules.';
+    els.verdictScore.textContent = '0 / 19';
+    els.bioSectionTitle.textContent = '19 Official Passport Rules';
+    els.bioCount.textContent = 'Waiting to check';
+
+    els.verifyCtaWrap.hidden = false;
+    els.btnVerifyPhoto.disabled = false;
+    els.btnVerifyLabel.textContent = 'Verify Photo';
+    els.auditProgressWrap.classList.remove('visible');
+    els.autofixBar.classList.remove('visible');
+    els.btnAutofixAll.disabled = true;
+    els.telemetryPills.innerHTML = '';
+    els.shaPill.textContent = '';
     els.btnDownloadDigital.disabled = true;
     els.btnDownloadPrint.disabled = true;
-    drainPendingWork();
+
+    renderPendingChecklist();
+  } catch (err) {
+    console.error('Image decode error:', err);
+    if (myToken === state.opToken) {
+      state.runSeq += 1;
+      els.auditStatus.dataset.stage = 'error';
+      els.auditStatus.dataset.status = 'FAIL';
+      els.auditStatus.dataset.failedCodes = 'DECODE_ERROR';
+      els.auditStatus.dataset.fixableOnly = 'false';
+      els.auditStatus.dataset.runSeq = String(state.runSeq);
+      els.verifyCtaWrap.hidden = true;
+      els.autofixBar.classList.remove('visible');
+      els.verdictIcon.textContent = '!';
+      els.verdictTitle.textContent = 'Unsupported or unreadable file';
+      els.verdictSub.textContent = err?.message || 'Please upload a valid JPEG, PNG, or WebP photograph.';
+      els.btnDownloadDigital.disabled = true;
+      els.btnDownloadPrint.disabled = true;
+    }
+  } finally {
+    els.processingScrim.classList.remove('active');
+    if (myToken === state.opToken) {
+      state.busy = false;
+      drainPendingWork();
+    }
   }
 }
 
 function clearPhotoSession() {
-  if (state.busy) return;
   clearTimeout(sliderTimer);
+  state.opToken += 1;
+  state.busy = false;
 
   const pctx = els.previewCanvas.getContext('2d');
   pctx.clearRect(0, 0, els.previewCanvas.width, els.previewCanvas.height);
@@ -753,21 +1122,26 @@ function clearPhotoSession() {
   state.origWidth = 0;
   state.origHeight = 0;
   state.origFilename = 'passport_photo.jpg';
+  state.isFormatted = false;
+  state.rawBgFailed = null;
   state.lastResult = null;
   state.printSheetResult = null;
   state.viewMode = 'digital';
-  state.adj = { ...DEFAULT_ADJUSTMENTS };
+  state.adj = { ...DEFAULT_ADJUSTMENTS, cleanBackground: false };
   state.pendingRunLabel = null;
   state.pendingFile = null;
   state.runSeq += 1;
 
   els.photoInput.value = '';
   els.btnClearPhoto.hidden = true;
+  els.lblReplacePhoto.textContent = 'Upload';
   els.dropzone.style.display = '';
   els.previewWrap.classList.remove('visible');
   els.photoFrame.classList.remove('print-mode');
   els.photoFrame.style.width = '';
   els.photoFrame.style.height = '';
+  els.scanBeam.classList.remove('active');
+  els.processingScrim.classList.remove('active');
   els.guidesOverlay.setAttribute('viewBox', `0 0 ${TARGET_W} ${TARGET_H}`);
   els.guidesOverlay.classList.remove('visible');
   els.splitLayer.classList.remove('visible');
@@ -779,31 +1153,32 @@ function clearPhotoSession() {
   for (const ctrl of allAdjustmentControls) ctrl.disabled = true;
   syncSlidersFromState();
 
+  els.auditStatus.dataset.stage = 'idle';
   els.auditStatus.dataset.status = 'IDLE';
   els.auditStatus.dataset.failedCodes = '';
   els.auditStatus.dataset.fixableOnly = 'false';
   els.auditStatus.dataset.runSeq = String(state.runSeq);
 
   els.verdictIcon.textContent = '○';
-  els.verdictTitle.textContent = 'Ready to verify';
-  els.verdictSub.textContent = 'Upload a photo to check all 19 Passport Seva rules and JPEG requirements.';
+  els.verdictTitle.textContent = 'Photo Verification';
+  els.verdictSub.textContent = 'Upload a photo on the left, then click Verify Photo.';
   els.verdictScore.textContent = '0 / 19';
-  els.bioCount.textContent = '—';
-  els.binCount.textContent = '—';
+  els.bioSectionTitle.textContent = '19 Official Passport Rules';
+  els.bioCount.textContent = 'Not checked';
+  els.verifyCtaWrap.hidden = false;
+  els.btnVerifyPhoto.disabled = true;
+  els.btnVerifyLabel.textContent = 'Verify Photo';
+  els.auditProgressWrap.classList.remove('visible');
+  els.autofixBar.classList.remove('visible');
+  els.btnAutofixAll.disabled = true;
   els.telemetryPills.innerHTML = '';
-  els.biometricList.innerHTML = '';
-  els.binaryList.innerHTML = '';
-  els.retakeList.innerHTML = '';
   els.shaPill.textContent = '';
   els.captionLatency.textContent = '';
   els.captionDims.textContent = '630 × 810 px · 35×45 mm';
-  els.rawDiagBox.classList.remove('visible');
-  els.btnSwitchPrepare.classList.remove('visible');
-  els.autofixBar.classList.remove('visible');
-  els.btnAutofixAll.disabled = true;
-  els.retakeBox.classList.remove('visible');
   els.btnDownloadDigital.disabled = true;
   els.btnDownloadPrint.disabled = true;
+
+  renderPendingChecklist();
 }
 
 function wireAriaTabs(tabsSelector, activateFn) {
@@ -838,19 +1213,16 @@ function wireAriaTabs(tabsSelector, activateFn) {
 // Event Bindings
 // ==========================================================================
 
-// Studio Verification Mode Switcher (Prepare vs Check As-Is)
-els.btnModePrepare.addEventListener('click', () => setStudioMode('prepare'));
-els.btnModeCheck.addEventListener('click', () => setStudioMode('check'));
-els.btnSwitchPrepare.addEventListener('click', () => setStudioMode('prepare'));
+els.btnVerifyPhoto.addEventListener('click', verifyUploadedPhoto);
 els.btnClearPhoto.addEventListener('click', clearPhotoSession);
 
-// Top Mode Tabs (WAI-ARIA roving tabindex + arrow keys)
+// Top Navigation Tabs (Passport Photo & Signature)
 wireAriaTabs('.mode-tab', (tab) => {
   const target = tab.dataset.tab;
   document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `panel-${target}`));
 });
 
-// Studio Adjustment Sub-Tabs (WAI-ARIA roving tabindex + arrow keys)
+// Fine-Tuning Adjustment Sub-Tabs
 wireAriaTabs('.adj-tab', (tab) => {
   const target = tab.dataset.adjTab;
   document.querySelectorAll('.adj-pane').forEach((p) => p.classList.toggle('active', p.id === `adj-pane-${target}`));
@@ -883,7 +1255,7 @@ $('btn-try-sample').addEventListener('click', async (e) => {
   await handlePhotoFile(new File([blob], 'sample_portrait.jpg', { type: 'image/jpeg' }));
 });
 
-// View Mode Pills & Split Slider
+// View Mode Pills & Before/After Split Slider
 viewButtons.forEach((btn) => btn.addEventListener('click', () => { if (!btn.disabled) applyViewMode(btn.dataset.view); }));
 els.splitRange.addEventListener('input', (e) => {
   const pct = Number(e.target.value);
@@ -891,21 +1263,21 @@ els.splitRange.addEventListener('input', (e) => {
   els.splitDivider.style.left = `${pct}%`;
 });
 
-// Auto-Fix All + Delegated Inline Per-Rule Fix buttons
+// Auto-Fix All + Delegated Per-Issue Fix buttons
 els.btnAutofixAll.addEventListener('click', () => runAutoFix(null));
 document.addEventListener('click', (e) => {
   const btn = e.target.closest?.('[data-fix-code]');
   if (btn) runAutoFix(btn.getAttribute('data-fix-code'));
 });
 
-// Debounced Manual Studio Sliders
+// Debounced Manual Fine-Tuning Sliders
 const scheduleReprocess = () => {
   clearTimeout(sliderTimer);
-  sliderTimer = setTimeout(() => runPipeline('Applying studio adjustment & re-verifying...'), 150);
+  sliderTimer = setTimeout(() => runManualPipeline('Updating preview & re-checking…'), 150);
 };
 
-els.toggleCleanBg.addEventListener('change', () => { clearTimeout(sliderTimer); state.adj.cleanBackground = els.toggleCleanBg.checked; runPipeline(); });
-els.toggleRedEye.addEventListener('change', () => { clearTimeout(sliderTimer); state.adj.fixRedEyes = els.toggleRedEye.checked; runPipeline(); });
+els.toggleCleanBg.addEventListener('change', () => { clearTimeout(sliderTimer); state.adj.cleanBackground = els.toggleCleanBg.checked; runManualPipeline(); });
+els.toggleRedEye.addEventListener('change', () => { clearTimeout(sliderTimer); state.adj.fixRedEyes = els.toggleRedEye.checked; runManualPipeline(); });
 
 els.sliderRotate.addEventListener('input', () => {
   state.adj.rotateDeg = Number(els.sliderRotate.value);
@@ -966,12 +1338,12 @@ els.btnResetAll.addEventListener('click', () => {
   clearTimeout(sliderTimer);
   state.adj = { ...DEFAULT_ADJUSTMENTS };
   syncSlidersFromState();
-  runPipeline();
+  runManualPipeline('Resetting adjustments…');
 });
 
 els.filenameInput.addEventListener('input', () => {
   els.filenamePreview.textContent = sanitizeFilename(els.filenameInput.value);
-  state.printSheetResult = null; // invalidate cached print sheet filename
+  state.printSheetResult = null;
 });
 
 // Strict Fail-Closed Downloads
@@ -1017,7 +1389,7 @@ async function reprocessSignature() {
       contrastBoost: Number(els.sigContrast.value),
       filename: sanitizeFilename(els.sigFilename.value, 'applicant_signature'),
     });
-    if (myGen !== sigGen) return; // discard stale async run
+    if (myGen !== sigGen) return;
     state.sigResult = res;
     els.btnClearSig.hidden = false;
     if (!res.passed) {
@@ -1032,7 +1404,7 @@ async function reprocessSignature() {
     sctx.drawImage(res.canvas, 0, 0);
     const kb = res.encoded.forensic.kb.toFixed(1);
     els.sigCaption.textContent = `${res.canvas.width} × ${res.canvas.height} px · ${kb} KB Baseline JPEG · Pure #FFFFFF Background`;
-    els.sigStatusMsg.textContent = `Verified ready for GPSP 2.0 (${kb} KB — inside 10–100 KB limit).`;
+    els.sigStatusMsg.textContent = `Verified ready for Passport Seva (${kb} KB — inside 10–100 KB limit).`;
     els.btnDownloadSig.disabled = false;
   } catch (err) {
     if (myGen !== sigGen) return;
@@ -1084,11 +1456,13 @@ els.btnDownloadSig.addEventListener('click', () => {
   triggerDownload(state.sigResult.encoded.blob, sanitizeFilename(els.sigFilename.value, 'applicant_signature'));
 });
 
-// Boot on-device runtime
+// Initialize pending 19-rule list immediately & boot on-device runtime
+renderPendingChecklist();
+
 (async function boot() {
   try {
     await engine.init((msg) => { els.engineText.textContent = msg; });
-    els.engineText.textContent = 'On-device verifier ready';
+    els.engineText.textContent = 'Private · On-device';
     els.enginePill.classList.add('ready');
     els.enginePill.setAttribute('data-testid', 'models-ready');
   } catch (err) {

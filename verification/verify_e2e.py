@@ -1,28 +1,31 @@
 #!/usr/bin/env python3
 """
-6-Gate Real-Time Deterministic Production Verification Harness (v4 — 100% Portable)
+6-Gate Real-Time Deterministic Production Verification Harness (v5 — Unified Verify -> Fix -> Download Flow)
 Verifies:
-  - 9 PASS cases (studio white, textured beige wall, EXIF 90°, 600x600 square, 16:9 PNG,
-    transparent RGBA PNG, Indian bindi portrait, deep melanin skin tone, white dress shirt)
+  - Pure #FFFFFF Material 3 UI, zero Portal Guide tab, zero Prepare/Check mode tabs,
+    live WCAG >= 4.5:1 contrast on primary #btn-verify-photo & .btn-autofix-all
+  - Animated rule-by-rule Verification sweep (pending -> checking spinner -> pass/fail, >= 0.7s)
+    and animated Processing -> Re-verifying -> Completed Fix transition
+  - 9 PASS cases (upload -> Verify -> fixable format/crop issues -> Auto-Fix All -> PASS -> 4-Layer Oracle PASS)
     + 4x6 300 DPI print sheet + Bitwise SHA-256 Determinism
-  - 10 FIXABLE cases (initial FAIL, zero false-positive codes -> click Auto-Fix All -> PASS -> 4-Layer Oracle PASS)
-  - 13 HARD_FAIL adversarial cases (glasses, smile, blur, low-res, no face, closed eyes, non-frontal,
-    B&W monochrome, dark sunglasses, multiple faces, clipped crown, 18° tilt, overhead raccoon shadow -> stay locked!)
-  - Check As-Is Mode on repo-owned non-630x810 small-head portrait (must fail MIN_RESOLUTION + FACE_LENGTH_RATIO,
-    preserve aspect ratio, badge Fix in Prepare -> switch to Prepare -> 4-Layer Oracle PASS with zero WARN)
-  - Check As-Is Round-Trip on verified 630x810 export (must PASS 19/19 + 7/7 untouched)
+  - 10 FIXABLE cases (upload -> Verify -> initial FAIL with expected codes & zero forbidden codes ->
+    Auto-Fix All -> PASS -> 4-Layer Oracle PASS)
+  - 13 HARD_FAIL adversarial cases (upload -> Verify -> FAIL, fixableOnly=false, download locked, Auto-Fix hidden!)
+  - Raw small-head portrait gate (raw_non630_small_head.jpg -> Verify fails MIN_RESOLUTION + FACE_LENGTH_RATIO ->
+    inline Fix buttons visible -> Auto-Fix All -> PASS -> 4-Layer Oracle PASS)
   - Optional --extra-user-photo gate for local testing without committing personal images
+  - Verified 630x810 Export Round-Trip (upload exported 630x810 -> Verify -> immediate PASS 19/19 untouched!)
   - Gate 6 Production Readiness Suite:
       * HTTP /health 200, /favicon.svg 200, real 404s (/package.json, /missing, /vendor/mediapipe/package.json)
       * Security headers (CSP, X-Content-Type-Options, X-Frame-Options, Referrer-Policy, zero X-Powered-By)
-      * Brotli/Gzip compression on .wasm (<4 MB transferred vs 10.64 MB raw) & zero third-party network requests
-      * Live CSS contrast on #studio-mode-prepare.active (non-transparent dark indigo + white text)
-      * Check As-Is unmodified 16:9 preview aspect ratio (no 7:9 face stretching!)
+      * Brotli/Gzip compression on .wasm (<4 MB transferred) & zero third-party network requests
+      * Untouched 16:9 preview aspect ratio (no 7:9 stretching before or after Verify)
       * DOM XSS filename injection safety (<img src=x onerror=...>.jpg)
-      * Interactive controls: Try Sample, Guides/Split/Print view pills, Clean BG toggle, manual horizontal pan
-        -> per-rule inline Fix (verifies non-no-op framing fix!), Reset All, Clear Photo, HEIC guidance
+      * Interactive controls: Clear -> IDLE, Try Sample -> Verify -> Auto-Fix -> PASS, view pills,
+        Clean BG toggle, manual horizontal pan -> per-rule inline Fix -> PASS, Reset All, HEIC error
       * Signature Tab end-to-end: upload -> 600x200 10-95 KB baseline JPEG oracle audit -> Clear Signature
-      * Fresh UI screenshots (ui_v3_prepare_pass.png, ui_v3_check_as_is.png, ui_v3_signature.png)
+      * Fresh UI screenshots (ui_v3_empty, ui_v3_ready, ui_v3_verifying, ui_v3_fixable_fail,
+        ui_v3_prepare_pass, ui_v3_unfixable, ui_v3_signature)
 """
 
 from __future__ import annotations
@@ -31,11 +34,9 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -94,6 +95,20 @@ def get_run_seq(page) -> int:
     return int(val or "0")
 
 
+def wait_for_ready_or_error(page, prev_seq: int, timeout_ms: int = 25000) -> str:
+    page.wait_for_function(
+        """(prev) => {
+            const el = document.querySelector('[data-testid="audit-status"]');
+            if (!el) return false;
+            const seq = Number(el.dataset.runSeq || '0');
+            return seq > prev && (el.dataset.status === 'READY' || el.dataset.status === 'FAIL');
+        }""",
+        arg=prev_seq,
+        timeout=timeout_ms,
+    )
+    return page.get_attribute('[data-testid="audit-status"]', "data-status") or ""
+
+
 def wait_for_next_verdict(page, prev_seq: int, timeout_ms: int = 45000) -> Tuple[str, List[str], str]:
     page.wait_for_function(
         """(prev) => {
@@ -105,10 +120,88 @@ def wait_for_next_verdict(page, prev_seq: int, timeout_ms: int = 45000) -> Tuple
         arg=prev_seq,
         timeout=timeout_ms,
     )
-    ui_status = page.get_attribute('[data-testid="audit-status"]', "data-status")
+    ui_status = page.get_attribute('[data-testid="audit-status"]', "data-status") or ""
     ui_codes_raw = page.get_attribute('[data-testid="audit-status"]', "data-failed-codes") or ""
     fixable_only = page.get_attribute('[data-testid="audit-status"]', "data-fixable-only") or "false"
     return ui_status, [c for c in ui_codes_raw.split(",") if c], fixable_only
+
+
+def upload_and_verify(
+    page,
+    file_input: Any,
+    *,
+    capture_ready_shot: Optional[Path] = None,
+    capture_verifying_shot: Optional[Path] = None,
+    assert_animation: bool = False,
+) -> Tuple[str, List[str], str, Dict[str, Any]]:
+    meta: Dict[str, Any] = {"saw_checking_row": False, "verify_dt_s": 0.0}
+    prev_seq = get_run_seq(page)
+    page.set_input_files('[data-testid="photo-input"]', file_input)
+    st_ready = wait_for_ready_or_error(page, prev_seq)
+    if st_ready != "READY":
+        ui_codes_raw = page.get_attribute('[data-testid="audit-status"]', "data-failed-codes") or ""
+        fixable_only = page.get_attribute('[data-testid="audit-status"]', "data-fixable-only") or "false"
+        return st_ready, [c for c in ui_codes_raw.split(",") if c], fixable_only, meta
+
+    if capture_ready_shot:
+        page.screenshot(path=str(capture_ready_shot))
+
+    prev_verify_seq = get_run_seq(page)
+    t_v0 = time.time()
+    page.locator('[data-testid="btn-verify-photo"]').click()
+
+    if assert_animation or capture_verifying_shot:
+        try:
+            page.wait_for_selector(".check-row.checking", timeout=5000)
+            meta["saw_checking_row"] = True
+            if capture_verifying_shot:
+                time.sleep(0.18)
+                page.screenshot(path=str(capture_verifying_shot))
+        except Exception:
+            meta["saw_checking_row"] = False
+
+    ui_status, ui_codes, fixable_only = wait_for_next_verdict(page, prev_verify_seq)
+    meta["verify_dt_s"] = round(time.time() - t_v0, 2)
+    return ui_status, ui_codes, fixable_only, meta
+
+
+def measure_button_contrast(page, selector: str) -> Dict[str, Any]:
+    return page.evaluate(
+        """(sel) => {
+            const btn = document.querySelector(sel);
+            const bodyBg = getComputedStyle(document.body).backgroundColor;
+            if (!btn) return { exists: false, bodyBg };
+            const cs = getComputedStyle(btn);
+            const parseRgb = (s) => {
+                const m = String(s || '').match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?/);
+                return m ? [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])] : null;
+            };
+            const relLum = ([r, g, b]) => {
+                const f = (c) => {
+                    const x = c / 255;
+                    return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+                };
+                return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+            };
+            const bgRgba = parseRgb(cs.backgroundColor);
+            const fgRgba = parseRgb(cs.color);
+            let contrast = 0;
+            if (bgRgba && fgRgba && bgRgba[3] > 0.9) {
+                const l1 = relLum(bgRgba);
+                const l2 = relLum(fgRgba);
+                contrast = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+            }
+            return {
+                exists: true,
+                bodyBg,
+                bg: cs.backgroundColor,
+                bgImg: cs.backgroundImage,
+                color: cs.color,
+                contrast: Math.round(contrast * 100) / 100,
+            };
+        }""",
+        selector,
+    )
 
 
 def audit_server_http(base_url: str) -> Dict[str, Any]:
@@ -126,12 +219,10 @@ def audit_server_http(base_url: str) -> Dict[str, Any]:
             hdrs = {k.lower(): v for k, v in e.headers.items()}
             return e.code, hdrs, e.read()
 
-    # 1. /health -> 200 JSON { ok: true }
     st, hdrs, body = fetch("/health")
     if st != 200 or b'"ok":true' not in body.replace(b" ", b""):
         errors.append(f"/health returned {st} {body[:80]!r}")
 
-    # 2. Security headers & zero x-powered-by on root
     st, root_hdrs, _ = fetch("/", {"Accept-Encoding": "br, gzip"})
     if st != 200:
         errors.append(f"/ returned {st}")
@@ -149,18 +240,15 @@ def audit_server_http(base_url: str) -> Dict[str, Any]:
     if root_hdrs.get("content-encoding") not in ("br", "gzip"):
         errors.append(f"Root HTML not compressed: {root_hdrs.get('content-encoding')!r}")
 
-    # 3. /favicon.svg -> 200 image/svg+xml
     st, fhdrs, _ = fetch("/favicon.svg")
     if st != 200 or "image/svg+xml" not in fhdrs.get("content-type", ""):
         errors.append(f"/favicon.svg bad: {st} {fhdrs.get('content-type')}")
 
-    # 4. Real 404s (no 200 HTML catch-all and no node_modules leakage!)
     for bad_path in ["/does-not-exist-404", "/package.json", "/vendor/mediapipe/package.json"]:
         st, _, _ = fetch(bad_path)
         if st != 404:
             errors.append(f"Expected 404 on {bad_path}, got {st}")
 
-    # 5. Brotli/Gzip compression on 10.64 MB WASM (< 4.0 MB transferred)
     st, whdrs, wbody = fetch("/vendor/mediapipe/wasm/vision_wasm_internal.wasm", {"Accept-Encoding": "br, gzip"})
     wasm_mb = len(wbody) / (1024 * 1024)
     if st != 200:
@@ -181,7 +269,13 @@ def audit_server_http(base_url: str) -> Dict[str, Any]:
 
 
 def detect_chrome_executable() -> Optional[str]:
-    for cand in [os.environ.get("CHROME_BIN"), "/usr/bin/google-chrome", shutil.which("google-chrome"), shutil.which("chromium"), shutil.which("chromium-browser")]:
+    for cand in [
+        os.environ.get("CHROME_BIN"),
+        "/usr/bin/google-chrome",
+        shutil.which("google-chrome"),
+        shutil.which("chromium"),
+        shutil.which("chromium-browser"),
+    ]:
         if cand and Path(cand).exists():
             return str(cand)
     return None
@@ -218,7 +312,10 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
         # Gate 6A: Server security headers, 404s, and WASM compression
         srv_res = audit_server_http(url)
         results.append(srv_res)
-        print(f"[{'PASS' if srv_res['gate_passed'] else 'FAIL'}] {srv_res['id']:34s} wasm={srv_res['wasm_encoding']}({srv_res['wasm_transfer_mb']}MB) {srv_res['errors'] or 'OK'}")
+        print(
+            f"[{'PASS' if srv_res['gate_passed'] else 'FAIL'}] {srv_res['id']:34s} "
+            f"wasm={srv_res['wasm_encoding']}({srv_res['wasm_transfer_mb']}MB) {srv_res['errors'] or 'OK'}"
+        )
 
         oracle = VisionOracle()
         pass_sheets: List[Path] = []
@@ -265,67 +362,68 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
             page.goto(url, wait_until="networkidle", timeout=30000)
             page.wait_for_selector('[data-testid="models-ready"]', timeout=45000)
 
-            # Gate 6B: Live WCAG contrast on active mode button + pure #FFFFFF page background (zero cream!)
+            # ------------------------------------------------------------------
+            # Gate 6B: Pure #FFFFFF UI, Removed Portal Guide & Mode Tabs, Primary CTA Contrast
+            # ------------------------------------------------------------------
             t0 = time.time()
-            contrast_errs: List[str] = []
+            ui_errs: List[str] = []
             page.screenshot(path=str(OUT_DIR / "ui_v3_empty.png"))
-            ui_style = page.evaluate(
-                """() => {
-                    const btn = document.querySelector('#studio-mode-prepare');
-                    const cs = getComputedStyle(btn);
-                    const bodyBg = getComputedStyle(document.body).backgroundColor;
-                    const parseRgb = (s) => {
-                        const m = String(s || '').match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?/);
-                        return m ? [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])] : null;
-                    };
-                    const relLum = ([r, g, b]) => {
-                        const f = (c) => {
-                            const x = c / 255;
-                            return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
-                        };
-                        return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
-                    };
-                    const bgRgba = parseRgb(cs.backgroundColor);
-                    const fgRgba = parseRgb(cs.color);
-                    let contrast = 0;
-                    if (bgRgba && fgRgba && bgRgba[3] > 0.9) {
-                        const l1 = relLum(bgRgba);
-                        const l2 = relLum(fgRgba);
-                        contrast = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
-                    }
-                    return {
-                        bodyBg,
-                        bg: cs.backgroundColor,
-                        bgImg: cs.backgroundImage,
-                        color: cs.color,
-                        contrast: Math.round(contrast * 100) / 100,
-                    };
-                }"""
-            )
-            if ui_style["bodyBg"] != "rgb(255, 255, 255)":
-                contrast_errs.append(f"Body background is not pure white #FFFFFF: {ui_style['bodyBg']}")
-            if ui_style["bg"] in ("rgba(0, 0, 0, 0)", "transparent") and ui_style["bgImg"] == "none":
-                contrast_errs.append(f"#studio-mode-prepare.active has transparent background! {ui_style}")
-            elif ui_style["bgImg"] == "none" and ui_style["contrast"] < 4.5:
-                contrast_errs.append(f"#studio-mode-prepare.active WCAG contrast {ui_style['contrast']}:1 < 4.5:1 ({ui_style})")
+
+            body_bg = page.evaluate("() => getComputedStyle(document.body).backgroundColor")
+            if body_bg != "rgb(255, 255, 255)":
+                ui_errs.append(f"Body background is not pure white #FFFFFF: {body_bg}")
+
+            for removed_sel in (
+                "#tab-btn-guide",
+                "#panel-guide",
+                "#studio-mode-prepare",
+                "#studio-mode-check",
+                "#raw-diagnosis-box",
+            ):
+                if page.locator(removed_sel).count() > 0:
+                    ui_errs.append(f"Legacy removed element still present in DOM: {removed_sel}")
+
+            if not page.locator('[data-testid="btn-verify-photo"]').is_disabled():
+                ui_errs.append("#btn-verify-photo should be disabled in IDLE state before upload")
+
+            # Upload first pass image temporarily to verify enabled #btn-verify-photo contrast & capture ui_v3_ready
+            first_cfile = CORPUS_DIR / cases[0]["file"]
+            prev_seq = get_run_seq(page)
+            page.set_input_files('[data-testid="photo-input"]', str(first_cfile))
+            st_r = wait_for_ready_or_error(page, prev_seq)
+            if st_r != "READY":
+                ui_errs.append(f"Expected READY after upload, got {st_r}")
+            btn_style = measure_button_contrast(page, '[data-testid="btn-verify-photo"]')
+            if not btn_style.get("exists") or btn_style.get("bg") in ("rgba(0, 0, 0, 0)", "transparent"):
+                ui_errs.append(f"#btn-verify-photo has invalid background: {btn_style}")
+            elif btn_style.get("contrast", 0) < 4.5:
+                ui_errs.append(f"#btn-verify-photo WCAG contrast {btn_style.get('contrast')}:1 < 4.5:1 ({btn_style})")
+
+            page.screenshot(path=str(OUT_DIR / "ui_v3_ready.png"))
+            # Reset to IDLE cleanly before corpus loop
+            page.locator('[data-testid="btn-clear-photo"]').click()
+
             contrast_res = {
-                "id": "gate6_ui_active_button_contrast",
+                "id": "gate6_ui_white_cleanup_contrast",
                 "expect": "PASS",
-                "style": ui_style,
+                "style": btn_style,
                 "elapsed_s": round(time.time() - t0, 2),
-                "gate_passed": len(contrast_errs) == 0,
-                "errors": contrast_errs,
+                "gate_passed": len(ui_errs) == 0,
+                "errors": ui_errs,
             }
             results.append(contrast_res)
-            print(f"[{'PASS' if contrast_res['gate_passed'] else 'FAIL'}] {contrast_res['id']:34s} body={ui_style['bodyBg']} btn={ui_style['bg']} cr={ui_style['contrast']}:1 ({contrast_res['elapsed_s']:.2f}s) {contrast_errs or 'OK'}")
+            print(
+                f"[{'PASS' if contrast_res['gate_passed'] else 'FAIL'}] {contrast_res['id']:34s} "
+                f"body={body_bg} verify_btn={btn_style.get('bg')} cr={btn_style.get('contrast')}:1 "
+                f"({contrast_res['elapsed_s']:.2f}s) {ui_errs or 'OK'}"
+            )
 
             first_pass_hash: Optional[str] = None
             first_pass_case_file: Optional[Path] = None
             first_verified_export: Optional[Path] = None
             captured_fixable_shot = False
-
-            # Ensure Prepare mode is active for base corpus
-            page.locator('[data-testid="studio-mode-prepare"]').click()
+            captured_unfixable_shot = False
+            checked_anim_gate = False
 
             for case in cases:
                 cid = case["id"]
@@ -333,9 +431,13 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
                 expect = case["expect"]
                 t0 = time.time()
 
-                prev_seq = get_run_seq(page)
-                page.set_input_files('[data-testid="photo-input"]', str(cfile))
-                ui_status, ui_codes, fixable_only = wait_for_next_verdict(page, prev_seq)
+                do_anim_check = (expect == "PASS" and not checked_anim_gate)
+                ui_status, ui_codes, fixable_only, vmeta = upload_and_verify(
+                    page,
+                    str(cfile),
+                    capture_verifying_shot=(OUT_DIR / "ui_v3_verifying.png") if do_anim_check else None,
+                    assert_animation=do_anim_check,
+                )
                 dl_btn = page.locator('[data-testid="download-digital"]')
                 dl_disabled = dl_btn.is_disabled()
 
@@ -344,16 +446,59 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
                     "expect": expect,
                     "initial_status": ui_status,
                     "initial_failed_codes": ui_codes,
+                    "initial_fixable_only": fixable_only,
                     "initial_download_disabled": dl_disabled,
                     "gate_passed": False,
                     "errors": [],
                 }
 
+                if do_anim_check:
+                    checked_anim_gate = True
+                    anim_errs: List[str] = []
+                    if not vmeta["saw_checking_row"]:
+                        anim_errs.append("Animated .check-row.checking spinner did not appear during Verify Photo")
+                    if vmeta["verify_dt_s"] < 0.7:
+                        anim_errs.append(f"Verification completed too abruptly ({vmeta['verify_dt_s']}s < 0.7s)")
+                    anim_res = {
+                        "id": "gate6_animated_verify_transition",
+                        "expect": "PASS",
+                        "saw_checking_row": vmeta["saw_checking_row"],
+                        "verify_dt_s": vmeta["verify_dt_s"],
+                        "gate_passed": len(anim_errs) == 0,
+                        "errors": anim_errs,
+                    }
+                    results.append(anim_res)
+                    print(
+                        f"[{'PASS' if anim_res['gate_passed'] else 'FAIL'}] {anim_res['id']:34s} "
+                        f"checking_row={vmeta['saw_checking_row']} dt={vmeta['verify_dt_s']:.2f}s {anim_errs or 'OK'}"
+                    )
+
                 if expect == "PASS":
-                    if ui_status != "PASS":
-                        case_res["errors"].append(f"Expected PASS, got {ui_status} ({ui_codes})")
-                    if dl_disabled:
-                        case_res["errors"].append("Download button disabled on PASS case")
+                    # Raw uploads fail format/crop on untouched Verify (fixableOnly=true), then converge to PASS via Auto-Fix All
+                    if ui_status == "FAIL":
+                        if fixable_only != "true":
+                            case_res["errors"].append(f"PASS case flagged unfixable on Verify: {ui_codes}")
+                        if not dl_disabled:
+                            case_res["errors"].append("Download was NOT locked before Auto-Fix on non-630x810 upload")
+                        fix_btn = page.locator('[data-testid="btn-autofix-all"]')
+                        if not fix_btn.is_visible() or fix_btn.is_disabled():
+                            case_res["errors"].append("Auto-Fix All button missing/disabled on fixable PASS upload")
+                        else:
+                            seq_before_fix = get_run_seq(page)
+                            fix_btn.click()
+                            post_status, post_codes, _ = wait_for_next_verdict(page, seq_before_fix)
+                            dl_disabled = dl_btn.is_disabled()
+                            case_res["post_fix_status"] = post_status
+                            case_res["post_fix_failed_codes"] = post_codes
+                            if post_status != "PASS" or dl_disabled:
+                                case_res["errors"].append(
+                                    f"Auto-Fix failed on PASS case: status={post_status} codes={post_codes} disabled={dl_disabled}"
+                                )
+                    elif ui_status != "PASS":
+                        case_res["errors"].append(f"Unexpected status {ui_status} ({ui_codes})")
+                    elif dl_disabled:
+                        case_res["errors"].append("Download disabled on PASS status")
+
                     if not case_res["errors"]:
                         with page.expect_download(timeout=15000) as dl_info:
                             dl_btn.click()
@@ -398,9 +543,13 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
                         case_res["errors"].append(f"Expected initial FAIL before Auto-Fix, got {ui_status}")
                     if not dl_disabled:
                         case_res["errors"].append("Download button was NOT locked before Auto-Fix!")
+                    if fixable_only != "true":
+                        case_res["errors"].append(f"FIXABLE case marked fixableOnly={fixable_only} ({ui_codes})")
                     exp_codes = set(case.get("expect_codes", []))
                     if exp_codes and not exp_codes.issubset(set(ui_codes)):
-                        case_res["errors"].append(f"Initial fail missing expected codes {sorted(exp_codes)}; got {ui_codes}")
+                        case_res["errors"].append(
+                            f"Initial Verify missing expected codes {sorted(exp_codes)}; got {ui_codes}"
+                        )
                     forbid = set(case.get("forbid_codes", []))
                     if forbid and (forbid & set(ui_codes)):
                         case_res["errors"].append(f"False-positive code(s) triggered: {sorted(forbid & set(ui_codes))}")
@@ -409,7 +558,12 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
                     if not fix_btn.is_visible() or fix_btn.is_disabled():
                         case_res["errors"].append("Auto-Fix All button missing or disabled on FIXABLE case!")
                     else:
+                        if page.locator("[data-fix-code]").count() == 0:
+                            case_res["errors"].append("Per-issue inline Fix buttons missing on FIXABLE case!")
                         if not captured_fixable_shot:
+                            af_style = measure_button_contrast(page, '[data-testid="btn-autofix-all"]')
+                            if af_style.get("contrast", 0) < 4.5:
+                                case_res["errors"].append(f"Auto-Fix All contrast {af_style.get('contrast')}:1 < 4.5:1")
                             page.screenshot(path=str(OUT_DIR / "ui_v3_fixable_fail.png"))
                             captured_fixable_shot = True
                         seq_before_fix = get_run_seq(page)
@@ -419,7 +573,9 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
                         case_res["post_fix_status"] = post_status
                         case_res["post_fix_failed_codes"] = post_codes
                         if post_status != "PASS" or post_disabled:
-                            case_res["errors"].append(f"Auto-Fix failed to converge to PASS: status={post_status}, codes={post_codes}, disabled={post_disabled}")
+                            case_res["errors"].append(
+                                f"Auto-Fix failed to converge to PASS: status={post_status}, codes={post_codes}, disabled={post_disabled}"
+                            )
                         else:
                             with page.expect_download(timeout=15000) as dl_info:
                                 dl_btn.click()
@@ -437,7 +593,9 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
                             case_res["oracle_failed_codes"] = audit["failed_codes"]
                             case_res["photopass_head_pct"] = audit["metrics"].get("photopass_exact", {}).get("head_pct")
                             if not audit["passed"]:
-                                case_res["errors"].append(f"4-Layer Oracle rejected AUTO-FIXED export: {audit['failed_codes']}")
+                                case_res["errors"].append(
+                                    f"4-Layer Oracle rejected AUTO-FIXED export: {audit['failed_codes']}"
+                                )
 
                 else:  # expect == "FAIL" (HARD_FAIL)
                     if ui_status != "FAIL":
@@ -446,54 +604,55 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
                         case_res["errors"].append("COMPLIANCE VIOLATION: Download enabled on HARD_FAIL case!")
                     if fixable_only != "false":
                         case_res["errors"].append(f"HARD_FAIL wrongly marked fixableOnly={fixable_only} ({ui_codes})")
+                    if page.locator('[data-testid="btn-autofix-all"]').is_visible():
+                        case_res["errors"].append("Auto-Fix All bar must stay hidden on unfixable HARD_FAIL case!")
                     exp_codes = set(case.get("expect_codes", []))
                     if exp_codes and not (exp_codes & set(ui_codes)):
                         case_res["errors"].append(f"Expected {sorted(exp_codes)}, UI reported {ui_codes}")
+                    if not captured_unfixable_shot and not case_res["errors"]:
+                        page.screenshot(path=str(OUT_DIR / "ui_v3_unfixable.png"))
+                        captured_unfixable_shot = True
 
                 case_res["elapsed_s"] = round(time.time() - t0, 2)
                 case_res["gate_passed"] = len(case_res["errors"]) == 0
                 results.append(case_res)
                 tag = "PASS" if case_res["gate_passed"] else "FAIL"
                 pp = f"pp={case_res.get('photopass_head_pct')}%" if case_res.get("photopass_head_pct") else ""
-                extra = f"pre={ui_codes} -> post={case_res.get('post_fix_status', '-')} {pp}" if expect == "FIXABLE" else f"ui={ui_status} {pp}"
-                print(f"[{tag}] {cid:34s} expect={expect:7s} {extra:40s} ({case_res['elapsed_s']:.2f}s) {case_res['errors'] or 'OK'}")
+                extra = (
+                    f"pre={len(ui_codes)} -> post={case_res.get('post_fix_status', '-')} {pp}"
+                    if expect in ("PASS", "FIXABLE")
+                    else f"ui={ui_status} ({len(ui_codes)} errs)"
+                )
+                print(
+                    f"[{tag}] {cid:34s} expect={expect:7s} {extra:38s} "
+                    f"({case_res['elapsed_s']:.2f}s) {case_res['errors'] or 'OK'}"
+                )
 
             # ------------------------------------------------------------------
-            # Repo-Owned Check As-Is -> Prepare & Fix Gate (100% Portable!)
+            # Repo-Owned Raw Small-Head Portrait -> Verify -> Auto-Fix All Gate
             # ------------------------------------------------------------------
             t0 = time.time()
-            case_res = {"id": "check_and_fix_raw_small_head", "expect": "CHECK_THEN_PREPARE", "errors": []}
-            prev_seq = get_run_seq(page)
-            page.locator('[data-testid="studio-mode-check"]').click()
-            wait_for_next_verdict(page, prev_seq)
-
-            prev_seq = get_run_seq(page)
-            page.set_input_files('[data-testid="photo-input"]', str(check_raw_file))
-            as_is_status, as_is_codes, _ = wait_for_next_verdict(page, prev_seq)
+            case_res = {"id": "verify_and_fix_raw_small_head", "expect": "VERIFY_THEN_FIX", "errors": []}
+            as_is_status, as_is_codes, as_is_fixable, _ = upload_and_verify(page, str(check_raw_file))
             case_res["as_is_status"] = as_is_status
             case_res["as_is_failed_codes"] = as_is_codes
-            page.screenshot(path=str(OUT_DIR / "ui_v3_check_as_is.png"))
 
             if as_is_status != "FAIL":
-                case_res["errors"].append(f"Check As-Is FAILED to reject non-630x810 small-head photo! Got {as_is_status}")
+                case_res["errors"].append(f"Verify FAILED to reject non-630x810 small-head photo! Got {as_is_status}")
             if "MIN_RESOLUTION" not in as_is_codes or "FACE_LENGTH_RATIO" not in as_is_codes:
-                case_res["errors"].append(f"Check As-Is missed MIN_RESOLUTION / FACE_LENGTH_RATIO; got {as_is_codes}")
+                case_res["errors"].append(f"Verify missed MIN_RESOLUTION / FACE_LENGTH_RATIO; got {as_is_codes}")
+            if as_is_fixable != "true":
+                case_res["errors"].append(f"Expected fixableOnly=true on raw small-head photo; got {as_is_fixable}")
+            if page.locator("[data-fix-code]").count() == 0:
+                case_res["errors"].append("Inline per-issue Fix buttons missing on raw small-head photo!")
 
-            # Verify binary failure badge says 'Fix in Prepare' (NOT 'Retake Required')
-            badge_texts = page.locator("#retake-list .tag-retake").all_inner_texts()
-            if not any("Fix in Prepare" in b for b in badge_texts):
-                case_res["errors"].append(f"Check As-Is missing 'Fix in Prepare' badge on fixable failures: {badge_texts}")
-
-            # Click "Fix & Prepare 630x810 ->"
             prev_seq = get_run_seq(page)
-            page.locator('[data-testid="btn-switch-to-prepare"]').click()
+            page.locator('[data-testid="btn-autofix-all"]').click()
             prep_status, prep_codes, _ = wait_for_next_verdict(page, prev_seq)
-            case_res["prepare_status"] = prep_status
-            case_res["prepare_failed_codes"] = prep_codes
-            if not page.locator('[data-testid="raw-diagnosis"]').is_visible():
-                case_res["errors"].append("Original Upload Diagnosis callout was NOT visible in Prepare mode!")
+            case_res["post_fix_status"] = prep_status
+            case_res["post_fix_failed_codes"] = prep_codes
             if prep_status != "PASS" or page.locator('[data-testid="download-digital"]').is_disabled():
-                case_res["errors"].append(f"Prepare mode failed on raw_non630_small_head: {prep_status} {prep_codes}")
+                case_res["errors"].append(f"Auto-Fix failed on raw_non630_small_head: {prep_status} {prep_codes}")
             else:
                 with page.expect_download(timeout=15000) as dl_info:
                     page.locator('[data-testid="download-digital"]').click()
@@ -507,92 +666,92 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
                 case_res["oracle_failed_codes"] = audit["failed_codes"]
                 case_res["photopass_exact"] = audit["metrics"].get("photopass_exact")
                 if not audit["passed"]:
-                    case_res["errors"].append(f"4-Layer Oracle rejected prepared export: {audit['failed_codes']}")
+                    case_res["errors"].append(f"4-Layer Oracle rejected fixed export: {audit['failed_codes']}")
 
             case_res["elapsed_s"] = round(time.time() - t0, 2)
             case_res["gate_passed"] = len(case_res["errors"]) == 0
             results.append(case_res)
             pp_h = case_res.get("photopass_exact", {}).get("head_pct")
-            print(f"[{'PASS' if case_res['gate_passed'] else 'FAIL'}] {case_res['id']:34s} as_is={as_is_status}({len(as_is_codes)} errs) -> prep={prep_status} pp={pp_h}% ({case_res['elapsed_s']:.2f}s) {case_res['errors'] or 'OK'}")
+            print(
+                f"[{'PASS' if case_res['gate_passed'] else 'FAIL'}] {case_res['id']:34s} "
+                f"verify={as_is_status}({len(as_is_codes)} errs) -> fix={prep_status} pp={pp_h}% "
+                f"({case_res['elapsed_s']:.2f}s) {case_res['errors'] or 'OK'}"
+            )
 
             # Optional local user photo check (only when explicitly passed via --extra-user-photo)
             if extra_user_photo and extra_user_photo.exists():
                 t0 = time.time()
-                u_res = {"id": "extra_user_photo_check_and_prepare", "expect": "CHECK_THEN_PREPARE", "errors": []}
-                prev_seq = get_run_seq(page)
-                page.locator('[data-testid="studio-mode-check"]').click()
-                wait_for_next_verdict(page, prev_seq)
-
-                prev_seq = get_run_seq(page)
-                page.set_input_files('[data-testid="photo-input"]', str(extra_user_photo))
-                u_as_is, u_codes, _ = wait_for_next_verdict(page, prev_seq)
+                u_res = {"id": "extra_user_photo_verify_and_fix", "expect": "VERIFY_THEN_FIX", "errors": []}
+                u_as_is, u_codes, u_fixable, _ = upload_and_verify(page, str(extra_user_photo))
                 if u_as_is != "FAIL" or "MIN_RESOLUTION" not in u_codes or "FACE_LENGTH_RATIO" not in u_codes:
-                    u_res["errors"].append(f"Unexpected Check As-Is on user photo: {u_as_is} {u_codes}")
-                prev_seq = get_run_seq(page)
-                page.locator('[data-testid="btn-switch-to-prepare"]').click()
-                u_prep, u_pcodes, _ = wait_for_next_verdict(page, prev_seq)
-                if u_prep != "PASS":
-                    u_res["errors"].append(f"Prepare failed on user photo: {u_prep} {u_pcodes}")
+                    u_res["errors"].append(f"Unexpected Verify on user photo: {u_as_is} {u_codes}")
+                if u_fixable != "true":
+                    u_res["errors"].append(f"User photo marked fixableOnly={u_fixable}: {u_codes}")
                 else:
-                    with page.expect_download(timeout=15000) as dl_info:
-                        page.locator('[data-testid="download-digital"]').click()
-                    clean_copy = dl_dir / "passport_photo.jpg"
-                    dl_info.value.save_as(str(clean_copy))
-                    sheet_path = sheets_dir / "user_real_photo_prepared.png"
-                    audit = oracle.audit_image(clean_copy, mode="export", save_contact_sheet=sheet_path)
-                    if not audit["passed"]:
-                        u_res["errors"].append(f"4-Layer Oracle rejected user prepared export: {audit['failed_codes']}")
-                    u_res["photopass_head_pct"] = audit["metrics"].get("photopass_exact", {}).get("head_pct")
+                    prev_seq = get_run_seq(page)
+                    page.locator('[data-testid="btn-autofix-all"]').click()
+                    u_prep, u_pcodes, _ = wait_for_next_verdict(page, prev_seq)
+                    if u_prep != "PASS":
+                        u_res["errors"].append(f"Auto-Fix failed on user photo: {u_prep} {u_pcodes}")
+                    else:
+                        with page.expect_download(timeout=15000) as dl_info:
+                            page.locator('[data-testid="download-digital"]').click()
+                        clean_copy = dl_dir / "passport_photo.jpg"
+                        dl_info.value.save_as(str(clean_copy))
+                        sheet_path = sheets_dir / "user_real_photo_prepared.png"
+                        audit = oracle.audit_image(clean_copy, mode="export", save_contact_sheet=sheet_path)
+                        if not audit["passed"]:
+                            u_res["errors"].append(f"4-Layer Oracle rejected user fixed export: {audit['failed_codes']}")
+                        u_res["photopass_head_pct"] = audit["metrics"].get("photopass_exact", {}).get("head_pct")
                 u_res["elapsed_s"] = round(time.time() - t0, 2)
                 u_res["gate_passed"] = len(u_res["errors"]) == 0
                 results.append(u_res)
-                print(f"[{'PASS' if u_res['gate_passed'] else 'FAIL'}] {u_res['id']:34s} pp={u_res.get('photopass_head_pct')}% ({u_res['elapsed_s']:.2f}s) {u_res['errors'] or 'OK'}")
+                print(
+                    f"[{'PASS' if u_res['gate_passed'] else 'FAIL'}] {u_res['id']:34s} "
+                    f"pp={u_res.get('photopass_head_pct')}% ({u_res['elapsed_s']:.2f}s) {u_res['errors'] or 'OK'}"
+                )
 
             # ------------------------------------------------------------------
-            # Check As-Is Round-Trip on a Verified 630x810 Export (must PASS 19/19 + 7/7!)
+            # Verified 630x810 Export Round-Trip (must PASS 19/19 untouched with download enabled!)
             # ------------------------------------------------------------------
             if first_verified_export and first_verified_export.exists():
                 t0 = time.time()
-                rt_res = {"id": "check_as_is_verified_roundtrip", "expect": "PASS_AS_IS", "errors": []}
-                prev_seq = get_run_seq(page)
-                page.locator('[data-testid="studio-mode-check"]').click()
-                wait_for_next_verdict(page, prev_seq)
-
-                prev_seq = get_run_seq(page)
-                page.set_input_files('[data-testid="photo-input"]', str(first_verified_export))
-                rt_status, rt_codes, _ = wait_for_next_verdict(page, prev_seq)
+                rt_res = {"id": "verify_630x810_roundtrip_untouched", "expect": "PASS_UNTOUCHED", "errors": []}
+                rt_status, rt_codes, _, _ = upload_and_verify(page, str(first_verified_export))
+                rt_dl_disabled = page.locator('[data-testid="download-digital"]').is_disabled()
                 rt_res["status"] = rt_status
                 rt_res["failed_codes"] = rt_codes
-                if rt_status != "PASS":
-                    rt_res["errors"].append(f"Verified 630x810 export failed Check As-Is round-trip: {rt_codes}")
+                if rt_status != "PASS" or rt_dl_disabled:
+                    rt_res["errors"].append(
+                        f"Verified 630x810 export failed untouched round-trip: status={rt_status} codes={rt_codes} dl_disabled={rt_dl_disabled}"
+                    )
                 rt_res["elapsed_s"] = round(time.time() - t0, 2)
                 rt_res["gate_passed"] = len(rt_res["errors"]) == 0
                 results.append(rt_res)
-                print(f"[{'PASS' if rt_res['gate_passed'] else 'FAIL'}] {rt_res['id']:34s} as_is_roundtrip={rt_status} ({rt_res['elapsed_s']:.2f}s) {rt_res['errors'] or 'OK'}")
+                print(
+                    f"[{'PASS' if rt_res['gate_passed'] else 'FAIL'}] {rt_res['id']:34s} "
+                    f"roundtrip={rt_status} ({rt_res['elapsed_s']:.2f}s) {rt_res['errors'] or 'OK'}"
+                )
 
             # ------------------------------------------------------------------
-            # Gate 6C: Check As-Is 16:9 Aspect Ratio + DOM XSS Filename Injection Safety
+            # Gate 6C: Untouched 16:9 Aspect Ratio + DOM XSS Filename Injection Safety
             # ------------------------------------------------------------------
             t0 = time.time()
             g6c_errs: List[str] = []
-            # Still in Check As-Is mode: upload 16:9 wide PNG and verify #photo-frame preserves landscape ratio
             wide_png = CORPUS_DIR / "pass" / "pass_05_png_16x9_wide.png"
             prev_seq = get_run_seq(page)
             page.set_input_files('[data-testid="photo-input"]', str(wide_png))
-            wait_for_next_verdict(page, prev_seq)
+            wait_for_ready_or_error(page, prev_seq)
             box = page.locator("#photo-frame").bounding_box()
             ar = (box["width"] / box["height"]) if box and box["height"] else 0.0
             if ar < 1.5:
-                g6c_errs.append(f"Check As-Is stretched 16:9 image into aspect ratio {ar:.2f} (box={box})")
+                g6c_errs.append(f"Uploaded 16:9 image stretched to aspect ratio {ar:.2f} (box={box})")
 
-            # Upload JPEG with XSS payload filename in Check As-Is mode
             xss_bytes = (CORPUS_DIR / "pass" / "pass_01_studio_white.jpg").read_bytes()
-            prev_seq = get_run_seq(page)
-            page.set_input_files(
-                '[data-testid="photo-input"]',
+            _, xss_codes, _, _ = upload_and_verify(
+                page,
                 {"name": '<img src=x onerror="window.__sevapass_xss=1">.jpg', "mimeType": "image/jpeg", "buffer": xss_bytes},
             )
-            _, xss_codes, _ = wait_for_next_verdict(page, prev_seq)
             xss_triggered = page.evaluate("() => Boolean(window.__sevapass_xss)")
             if xss_triggered:
                 g6c_errs.append("CRITICAL: DOM XSS executed via malicious filename!")
@@ -600,46 +759,53 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
                 g6c_errs.append(f"Expected RAW_FILENAME_ASCII failure on malicious filename; got {xss_codes}")
             score_txt = page.locator("#verdict-score").inner_text()
             if score_txt == "19 / 19":
-                g6c_errs.append(f"Check As-Is showed contradictory score '{score_txt}' on failed file!")
+                g6c_errs.append(f"Showed contradictory score '{score_txt}' on failed file!")
 
             g6c_res = {
-                "id": "gate6_check_aspect_ratio_and_xss",
+                "id": "gate6_aspect_ratio_and_xss",
                 "expect": "PASS",
-                "check_ar_16x9": round(ar, 2),
+                "raw_ar_16x9": round(ar, 2),
                 "xss_safe": not xss_triggered,
                 "elapsed_s": round(time.time() - t0, 2),
                 "gate_passed": len(g6c_errs) == 0,
                 "errors": g6c_errs,
             }
             results.append(g6c_res)
-            print(f"[{'PASS' if g6c_res['gate_passed'] else 'FAIL'}] {g6c_res['id']:34s} 16:9_AR={ar:.2f} xss_safe={not xss_triggered} ({g6c_res['elapsed_s']:.2f}s) {g6c_errs or 'OK'}")
+            print(
+                f"[{'PASS' if g6c_res['gate_passed'] else 'FAIL'}] {g6c_res['id']:34s} "
+                f"16:9_AR={ar:.2f} xss_safe={not xss_triggered} ({g6c_res['elapsed_s']:.2f}s) {g6c_errs or 'OK'}"
+            )
 
             # ------------------------------------------------------------------
-            # Gate 6D: Interactive Controls (Try Sample, View Pills, Clean BG, Inline Pan Fix, Reset, Clear, HEIC)
+            # Gate 6D: Interactive Controls (Clear, Try Sample -> Verify -> Fix, Views, Clean BG, Inline Fix, Reset, HEIC)
             # ------------------------------------------------------------------
             t0 = time.time()
             g6d_errs: List[str] = []
-            prev_seq = get_run_seq(page)
-            page.locator('[data-testid="studio-mode-prepare"]').click()
-            wait_for_next_verdict(page, prev_seq)
 
-            # Clear Photo first, then test Try Sample
             page.locator('[data-testid="btn-clear-photo"]').click()
             if page.get_attribute('[data-testid="audit-status"]', "data-status") != "IDLE":
                 g6d_errs.append("Clear Photo did not reset status to IDLE")
 
             prev_seq = get_run_seq(page)
             page.click("#btn-try-sample")
-            st, codes, _ = wait_for_next_verdict(page, prev_seq)
-            if st != "PASS":
-                g6d_errs.append(f"Try Sample Portrait failed: {st} {codes}")
+            st_ready = wait_for_ready_or_error(page, prev_seq)
+            if st_ready != "READY":
+                g6d_errs.append(f"Try Sample did not enter READY state: {st_ready}")
+            else:
+                prev_seq = get_run_seq(page)
+                page.locator('[data-testid="btn-verify-photo"]').click()
+                st, codes, fx = wait_for_next_verdict(page, prev_seq)
+                if st == "FAIL" and fx == "true":
+                    prev_seq = get_run_seq(page)
+                    page.locator('[data-testid="btn-autofix-all"]').click()
+                    st, codes, _ = wait_for_next_verdict(page, prev_seq)
+                if st != "PASS":
+                    g6d_errs.append(f"Try Sample Verify+Fix failed: {st} {codes}")
 
-            # View pills: Guides, Split, Print, Digital
             for vid in ("#view-guides", "#view-split", "#view-print", "#view-digital"):
                 page.click(vid)
-                time.sleep(0.1)
+                time.sleep(0.08)
 
-            # Toggle Clean BG off -> verify it runs -> toggle back on
             prev_seq = get_run_seq(page)
             page.locator("#toggle-clean-bg").evaluate("el => { el.checked = false; el.dispatchEvent(new Event('change')); }")
             wait_for_next_verdict(page, prev_seq)
@@ -662,16 +828,16 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
                     inline_fix.click()
                     fix_st, fix_codes, _ = wait_for_next_verdict(page, prev_seq)
                     if fix_st != "PASS":
-                        g6d_errs.append(f"Inline Fix for HORIZONTAL_POSITION failed to converge to PASS: {fix_st} {fix_codes}")
+                        g6d_errs.append(
+                            f"Inline Fix for HORIZONTAL_POSITION failed to converge to PASS: {fix_st} {fix_codes}"
+                        )
 
-            # Reset All
             prev_seq = get_run_seq(page)
             page.click("#btn-reset-all")
             reset_st, _, _ = wait_for_next_verdict(page, prev_seq)
             if reset_st != "PASS":
                 g6d_errs.append(f"Reset All failed to return PASS: {reset_st}")
 
-            # HEIC upload actionable error message check (synthetic ftyp/heic header)
             fake_heic = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00heicmif1"
             prev_seq = get_run_seq(page)
             page.set_input_files(
@@ -691,10 +857,13 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
                 "errors": g6d_errs,
             }
             results.append(g6d_res)
-            print(f"[{'PASS' if g6d_res['gate_passed'] else 'FAIL'}] {g6d_res['id']:34s} ({g6d_res['elapsed_s']:.2f}s) {g6d_errs or 'OK'}")
+            print(
+                f"[{'PASS' if g6d_res['gate_passed'] else 'FAIL'}] {g6d_res['id']:34s} "
+                f"({g6d_res['elapsed_s']:.2f}s) {g6d_errs or 'OK'}"
+            )
 
             # ------------------------------------------------------------------
-            # Gate 6E: Signature Tab End-to-End (600x200, 10-95 KB, SOF0 Oracle Audit + Clear Signature)
+            # Gate 6E: Signature Tab End-to-End (600x200, 10-95 KB, SOF0 Oracle Audit + Clear)
             # ------------------------------------------------------------------
             t0 = time.time()
             g6e_errs: List[str] = []
@@ -717,7 +886,6 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
             if not page.locator("#btn-download-sig").is_disabled() or not page.locator('[data-testid="btn-clear-sig"]').is_hidden():
                 g6e_errs.append("Clear Signature did not disable download / hide clear button")
 
-            # Return to Photo tab for determinism check
             page.click("#tab-btn-photo")
 
             g6e_res = {
@@ -730,24 +898,32 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
                 "errors": g6e_errs,
             }
             results.append(g6e_res)
-            print(f"[{'PASS' if g6e_res['gate_passed'] else 'FAIL'}] {g6e_res['id']:34s} {g6e_res['sig_dims']} {g6e_res['sig_size_kb']}KB ({g6e_res['elapsed_s']:.2f}s) {g6e_errs or 'OK'}")
+            print(
+                f"[{'PASS' if g6e_res['gate_passed'] else 'FAIL'}] {g6e_res['id']:34s} "
+                f"{g6e_res['sig_dims']} {g6e_res['sig_size_kb']}KB ({g6e_res['elapsed_s']:.2f}s) {g6e_errs or 'OK'}"
+            )
 
             # ------------------------------------------------------------------
             # Determinism SHA-256 Repeat Check
             # ------------------------------------------------------------------
             determinism_ok = False
             if first_pass_hash and first_pass_case_file:
-                prev_seq = get_run_seq(page)
-                page.set_input_files('[data-testid="photo-input"]', str(first_pass_case_file))
-                st, _, _ = wait_for_next_verdict(page, prev_seq)
+                st, _, fx, _ = upload_and_verify(page, str(first_pass_case_file))
+                if st == "FAIL" and fx == "true":
+                    prev_seq = get_run_seq(page)
+                    page.locator('[data-testid="btn-autofix-all"]').click()
+                    st, _, _ = wait_for_next_verdict(page, prev_seq)
                 if st == "PASS":
                     with page.expect_download(timeout=15000) as dl2_info:
                         page.locator('[data-testid="download-digital"]').click()
                     p2 = dl_dir / "determinism_repeat.jpg"
                     dl2_info.value.save_as(str(p2))
                     h2 = sha256_file(p2)
-                    determinism_ok = (h2 == first_pass_hash)
-                    print(f"[{'PASS' if determinism_ok else 'FAIL'}] {'DETERMINISM_SHA256':34s} match={determinism_ok} ({first_pass_hash[:12]} vs {h2[:12]})")
+                    determinism_ok = h2 == first_pass_hash
+                    print(
+                        f"[{'PASS' if determinism_ok else 'FAIL'}] {'DETERMINISM_SHA256':34s} "
+                        f"match={determinism_ok} ({first_pass_hash[:12]} vs {h2[:12]})"
+                    )
 
             browser.close()
 
@@ -756,7 +932,7 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
         build_master_sheet(pass_sheets, pass_master)
         build_master_sheet(fix_sheets, fix_master)
 
-        # Gate 6F: Zero external third-party network requests check (proves self-hosted fonts & 100% privacy)
+        # Gate 6F: Zero external third-party network requests check
         ext_res = {
             "id": "gate6_zero_third_party_requests",
             "expect": "PASS",
@@ -765,14 +941,14 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
             "errors": [f"Unexpected external request(s): {external_requests}"] if external_requests else [],
         }
         results.append(ext_res)
-        print(f"[{'PASS' if ext_res['gate_passed'] else 'FAIL'}] {ext_res['id']:34s} count={len(external_requests)} {ext_res['errors'] or 'OK'}")
+        print(
+            f"[{'PASS' if ext_res['gate_passed'] else 'FAIL'}] {ext_res['id']:34s} "
+            f"count={len(external_requests)} {ext_res['errors'] or 'OK'}"
+        )
 
-        # Ignore expected decode console error from our synthetic fake_heic test? Wait: handlePhotoFile logs console.error('Image decode error:', err)!
-        # Filter out ONLY that single expected test log from our intentional fake HEIC upload test.
         unexpected_console = [c for c in console_errors if "Image decode error:" not in c]
-
         all_cases_ok = all(r["gate_passed"] for r in results)
-        runtime_clean = (len(unexpected_console) == 0 and len(page_errors) == 0 and len(failed_requests) == 0)
+        runtime_clean = len(unexpected_console) == 0 and len(page_errors) == 0 and len(failed_requests) == 0
         overall_passed = all_cases_ok and runtime_clean and determinism_ok
 
         summary = {
@@ -789,10 +965,13 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
             "results": results,
         }
         (OUT_DIR / "report.json").write_text(json.dumps(summary, indent=2))
-        print("\n=== 6-GATE PRODUCTION VERIFICATION SUMMARY (v4) ===")
+        print("\n=== 6-GATE PRODUCTION VERIFICATION SUMMARY (v5) ===")
         print(f"Overall: {'PASS (EXIT 0)' if overall_passed else 'FAIL (EXIT 1)'}")
         print(f"Cases:   {summary['cases_passed']}/{summary['cases_total']} passed")
-        print(f"Runtime: {len(unexpected_console)} console errors, {len(page_errors)} page errors, {len(failed_requests)} HTTP errors, {len(external_requests)} external requests")
+        print(
+            f"Runtime: {len(unexpected_console)} console errors, {len(page_errors)} page errors, "
+            f"{len(failed_requests)} HTTP errors, {len(external_requests)} external requests"
+        )
         print(f"Report:  {OUT_DIR / 'report.json'}")
         return 0 if overall_passed else 1
 
@@ -806,7 +985,7 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="6-Gate Portable Production E2E + Auto-Fix + Check-As-Is + Signature Verification Runner")
+    parser = argparse.ArgumentParser(description="6-Gate Portable Production E2E Verification Runner (v5)")
     parser.add_argument("--url", default="http://127.0.0.1:8080")
     parser.add_argument("--start-cmd", default=None)
     parser.add_argument("--cwd", type=Path, default=REPO_DIR)
