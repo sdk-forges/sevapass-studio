@@ -186,12 +186,19 @@ const ADMIN_CSP_HEADER = [
 
 app.use((req, res, next) => {
   const isAdminPage = req.path === '/admin' || req.path === '/admin.html';
+  const host = String(req.hostname || '').toLowerCase();
+  const isDuplicateRunAppHost = host.endsWith('.run.app');
+  const isHttps = req.secure || String(req.headers['x-forwarded-proto'] || '').toLowerCase() === 'https';
+
   res.setHeader('Content-Security-Policy', isAdminPage ? ADMIN_CSP_HEADER : PUBLIC_CSP_HEADER);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', isAdminPage ? 'strict-origin-when-cross-origin' : 'no-referrer');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-  if (isAdminPage || req.path.startsWith('/api/')) {
+  if (isHttps) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  if (isAdminPage || req.path.startsWith('/api/') || isDuplicateRunAppHost) {
     res.setHeader('X-Robots-Tag', 'noindex, nofollow');
   }
   next();

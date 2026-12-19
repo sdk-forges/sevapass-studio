@@ -148,7 +148,8 @@ body {
   gap: 8px;
 }
 
-.brand-text h1 {
+.brand-text h1,
+.brand-text .brand-name {
   margin: 0;
   font-size: 1rem;
   font-weight: 700;
@@ -1500,15 +1501,27 @@ input[type='range'].studio-slider {
    Below-the-Fold SEO Specification & FAQ Section (Minimalist Pure White)
    ========================================================================== */
 
+.noscript-banner {
+  margin-bottom: 18px;
+  padding: 12px 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--fail-border);
+  background: var(--fail-50);
+  color: var(--fail-700);
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+
 .seo-faq-section {
   margin-top: 36px;
   padding-top: 24px;
   border-top: 1px solid var(--border-subtle);
 }
 
+.seo-faq-header h1,
 .seo-faq-header h2 {
   margin: 0;
-  font-size: 0.96rem;
+  font-size: 0.98rem;
   font-weight: 700;
   letter-spacing: -0.015em;
   color: var(--ink-900);

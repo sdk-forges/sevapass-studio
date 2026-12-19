@@ -983,25 +983,40 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
 
             seo_dom = page.evaluate(
                 """() => {
+                    const title = document.title || '';
+                    const desc = document.querySelector('meta[name="description"]')?.getAttribute('content') || '';
                     const canonical = document.querySelector('link[rel="canonical"]')?.getAttribute('href') || '';
+                    const hreflangCount = document.querySelectorAll('link[rel="alternate"][hreflang]').length;
                     const ogImg = document.querySelector('meta[property="og:image"]')?.getAttribute('content') || '';
                     const twCard = document.querySelector('meta[name="twitter:card"]')?.getAttribute('content') || '';
                     const robots = document.querySelector('meta[name="robots"]')?.getAttribute('content') || '';
+                    const h1s = Array.from(document.querySelectorAll('h1')).map(el => el.textContent.trim());
+                    const hasNoscript = Boolean(document.querySelector('noscript'));
                     const ldRaw = document.querySelector('script[type="application/ld+json"]')?.textContent || '';
                     const faqCount = document.querySelectorAll('.seo-faq-section details').length;
-                    return { canonical, ogImg, twCard, robots, ldRaw, faqCount };
+                    return { title, desc, canonical, hreflangCount, ogImg, twCard, robots, h1s, hasNoscript, ldRaw, faqCount };
                 }"""
             )
+            if not (45 <= len(seo_dom["title"]) <= 65):
+                seo_errs.append(f"Title length {len(seo_dom['title'])} outside 45-65 SERP sweet spot: {seo_dom['title']!r}")
+            if not (120 <= len(seo_dom["desc"]) <= 165):
+                seo_errs.append(f"Meta description length {len(seo_dom['desc'])} outside 120-165 SERP sweet spot")
             if seo_dom["canonical"] != "https://sevapass-studio.cloud.run/":
                 seo_errs.append(f"Bad canonical: {seo_dom['canonical']!r}")
+            if seo_dom["hreflangCount"] < 2:
+                seo_errs.append(f"Expected >= 2 hreflang tags, found {seo_dom['hreflangCount']}")
+            if len(seo_dom["h1s"]) != 1 or "Indian Passport" not in seo_dom["h1s"][0] or "630" not in seo_dom["h1s"][0]:
+                seo_errs.append(f"Expected single keyword-rich H1, got {seo_dom['h1s']!r}")
+            if not seo_dom["hasNoscript"]:
+                seo_errs.append("Missing <noscript> fallback")
             if seo_dom["ogImg"] != "https://sevapass-studio.cloud.run/og-image.png":
                 seo_errs.append(f"Bad og:image: {seo_dom['ogImg']!r}")
             if seo_dom["twCard"] != "summary_large_image":
                 seo_errs.append(f"Bad twitter:card: {seo_dom['twCard']!r}")
             if "index, follow" not in seo_dom["robots"]:
                 seo_errs.append(f"Bad robots meta: {seo_dom['robots']!r}")
-            if seo_dom["faqCount"] < 4:
-                seo_errs.append(f"Expected >= 4 SEO FAQ items, found {seo_dom['faqCount']}")
+            if seo_dom["faqCount"] < 6:
+                seo_errs.append(f"Expected >= 6 SEO FAQ items, found {seo_dom['faqCount']}")
             try:
                 ld_obj = json.loads(seo_dom["ldRaw"])
                 ld_types = {item.get("@type") for item in ld_obj.get("@graph", []) if isinstance(item, dict)}
