@@ -978,11 +978,6 @@ input[type='range'].studio-slider {
   color: var(--fail-700);
 }
 
-.verdict-banner[data-fixable-only='true'] .verdict-icon {
-  background: var(--accent-100);
-  color: var(--accent-700);
-}
-
 .verdict-title {
   margin: 0;
   font-size: 0.98rem;
@@ -1025,11 +1020,6 @@ input[type='range'].studio-slider {
 .verdict-banner[data-status='FAIL'] .verdict-score-badge {
   background: var(--fail-50);
   color: var(--fail-700);
-}
-
-.verdict-banner[data-fixable-only='true'] .verdict-score-badge {
-  background: var(--accent-100);
-  color: var(--accent-700);
 }
 
 /* Step 1 Primary CTA: Verify Photo */
@@ -1223,10 +1213,6 @@ input[type='range'].studio-slider {
   margin-bottom: 8px;
 }
 
-.check-row.fail.fixable {
-  border-left-color: var(--accent-600);
-}
-
 .check-left {
   display: flex;
   align-items: flex-start;
@@ -1257,11 +1243,6 @@ input[type='range'].studio-slider {
   margin-top: 1px;
   background: var(--fail-50);
   color: var(--fail-700);
-}
-
-.check-row.fail.fixable .check-badge {
-  background: var(--accent-100);
-  color: var(--accent-700);
 }
 
 .check-row.pass .check-badge {
