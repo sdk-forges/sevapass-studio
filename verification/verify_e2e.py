@@ -35,6 +35,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -294,14 +295,17 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
     sig_sample_file = CORPUS_DIR / manifest["sample_signature"]
 
     server_proc: Optional[subprocess.Popen] = None
+    server_log_fh = None
     try:
         if start_cmd:
+            server_log_fh = open(OUT_DIR / "server.log", "wb")
             server_proc = subprocess.Popen(
                 start_cmd,
                 shell=True,
                 cwd=str(cwd or REPO_DIR),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stdout=server_log_fh,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
             )
             wait_for_server(url, timeout_s=25.0)
         else:
@@ -324,6 +328,7 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
         page_errors: List[str] = []
         failed_requests: List[str] = []
         external_requests: List[str] = []
+        telemetry_events_seen: List[str] = []
         origin_prefix = url.rstrip("/")
 
         chrome_exec = detect_chrome_executable()
@@ -339,6 +344,17 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
             context = browser.new_context(viewport={"width": 1440, "height": 900}, accept_downloads=True)
             page = context.new_page()
 
+            def _on_request(req):
+                if not (req.url.startswith(origin_prefix) or req.url.startswith("blob:") or req.url.startswith("data:")):
+                    external_requests.append(req.url)
+                elif req.url.endswith("/api/telemetry") and req.method == "POST":
+                    try:
+                        payload = json.loads(req.post_data or "{}")
+                        if isinstance(payload, dict) and payload.get("event"):
+                            telemetry_events_seen.append(str(payload["event"]))
+                    except Exception:
+                        pass
+
             page.on(
                 "console",
                 lambda msg: console_errors.append(msg.text)
@@ -346,12 +362,7 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
                 else None,
             )
             page.on("pageerror", lambda err: page_errors.append(str(err)))
-            page.on(
-                "request",
-                lambda req: external_requests.append(req.url)
-                if not (req.url.startswith(origin_prefix) or req.url.startswith("blob:") or req.url.startswith("data:"))
-                else None,
-            )
+            page.on("request", _on_request)
             page.on(
                 "response",
                 lambda resp: failed_requests.append(f"{resp.status} {resp.url}")
@@ -359,7 +370,7 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
                 else None,
             )
 
-            page.goto(url, wait_until="networkidle", timeout=30000)
+            page.goto(url, wait_until="domcontentloaded", timeout=30000)
             page.wait_for_selector('[data-testid="models-ready"]', timeout=45000)
 
             # ------------------------------------------------------------------
@@ -925,6 +936,180 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
                         f"match={determinism_ok} ({first_pass_hash[:12]} vs {h2[:12]})"
                     )
 
+            # ------------------------------------------------------------------
+            # Gate 7A: Production SEO Assets, Canonical, OG Image, JSON-LD & FAQ
+            # ------------------------------------------------------------------
+            t0 = time.time()
+            seo_errs: List[str] = []
+
+            def _http_req(path: str, method: str = "GET", body: Optional[bytes] = None, headers: Optional[Dict[str, str]] = None):
+                req = urllib.request.Request(f"{origin_prefix}{path}", data=body, headers=headers or {}, method=method)
+                try:
+                    with urllib.request.urlopen(req, timeout=10.0) as resp:
+                        return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read()
+                except urllib.error.HTTPError as e:
+                    return e.code, {k.lower(): v for k, v in e.headers.items()}, e.read()
+
+            st_rob, _, b_rob = _http_req("/robots.txt")
+            rob_txt = b_rob.decode("utf-8", errors="replace")
+            if st_rob != 200 or "Sitemap: https://sevapass-studio.cloud.run/sitemap.xml" not in rob_txt or "Disallow: /admin" not in rob_txt:
+                seo_errs.append(f"/robots.txt invalid: status={st_rob}")
+
+            st_sm, h_sm, b_sm = _http_req("/sitemap.xml")
+            sm_txt = b_sm.decode("utf-8", errors="replace")
+            if st_sm != 200 or "xml" not in h_sm.get("content-type", "") or "<loc>https://sevapass-studio.cloud.run/</loc>" not in sm_txt:
+                seo_errs.append(f"/sitemap.xml invalid: status={st_sm}")
+
+            st_mf, _, b_mf = _http_req("/manifest.webmanifest")
+            try:
+                mf_json = json.loads(b_mf.decode("utf-8"))
+                if st_mf != 200 or mf_json.get("start_url") != "/" or not mf_json.get("icons"):
+                    seo_errs.append(f"/manifest.webmanifest invalid: {st_mf}")
+            except Exception as exc:
+                seo_errs.append(f"/manifest.webmanifest parse error: {exc}")
+
+            st_og, _, b_og = _http_req("/og-image.png")
+            if st_og != 200:
+                seo_errs.append(f"/og-image.png returned {st_og}")
+            else:
+                og_arr = np.frombuffer(b_og, dtype=np.uint8)
+                og_im = cv2.imdecode(og_arr, cv2.IMREAD_COLOR)
+                if og_im is None or og_im.shape[:2] != (630, 1200):
+                    seo_errs.append(f"/og-image.png bad dimensions: {None if og_im is None else og_im.shape[:2]}")
+
+            st_ati, _, b_ati = _http_req("/apple-touch-icon.png")
+            if st_ati != 200:
+                seo_errs.append(f"/apple-touch-icon.png returned {st_ati}")
+
+            seo_dom = page.evaluate(
+                """() => {
+                    const canonical = document.querySelector('link[rel="canonical"]')?.getAttribute('href') || '';
+                    const ogImg = document.querySelector('meta[property="og:image"]')?.getAttribute('content') || '';
+                    const twCard = document.querySelector('meta[name="twitter:card"]')?.getAttribute('content') || '';
+                    const robots = document.querySelector('meta[name="robots"]')?.getAttribute('content') || '';
+                    const ldRaw = document.querySelector('script[type="application/ld+json"]')?.textContent || '';
+                    const faqCount = document.querySelectorAll('.seo-faq-section details').length;
+                    return { canonical, ogImg, twCard, robots, ldRaw, faqCount };
+                }"""
+            )
+            if seo_dom["canonical"] != "https://sevapass-studio.cloud.run/":
+                seo_errs.append(f"Bad canonical: {seo_dom['canonical']!r}")
+            if seo_dom["ogImg"] != "https://sevapass-studio.cloud.run/og-image.png":
+                seo_errs.append(f"Bad og:image: {seo_dom['ogImg']!r}")
+            if seo_dom["twCard"] != "summary_large_image":
+                seo_errs.append(f"Bad twitter:card: {seo_dom['twCard']!r}")
+            if "index, follow" not in seo_dom["robots"]:
+                seo_errs.append(f"Bad robots meta: {seo_dom['robots']!r}")
+            if seo_dom["faqCount"] < 4:
+                seo_errs.append(f"Expected >= 4 SEO FAQ items, found {seo_dom['faqCount']}")
+            try:
+                ld_obj = json.loads(seo_dom["ldRaw"])
+                ld_types = {item.get("@type") for item in ld_obj.get("@graph", []) if isinstance(item, dict)}
+                for req_t in ("WebApplication", "HowTo", "FAQPage"):
+                    if req_t not in ld_types:
+                        seo_errs.append(f"JSON-LD missing @type={req_t} (found {sorted(ld_types)})")
+            except Exception as exc:
+                seo_errs.append(f"JSON-LD invalid JSON: {exc}")
+
+            seo_res = {
+                "id": "gate7_seo_assets_and_schema",
+                "expect": "PASS",
+                "faq_count": seo_dom["faqCount"],
+                "elapsed_s": round(time.time() - t0, 2),
+                "gate_passed": len(seo_errs) == 0,
+                "errors": seo_errs,
+            }
+            results.append(seo_res)
+            print(
+                f"[{'PASS' if seo_res['gate_passed'] else 'FAIL'}] {seo_res['id']:34s} "
+                f"faq={seo_dom['faqCount']} og=1200x630 ({seo_res['elapsed_s']:.2f}s) {seo_errs or 'OK'}"
+            )
+
+            # ------------------------------------------------------------------
+            # Gate 7B: Telemetry Funnel, Drop-Off Beacon, Error API & Fail-Closed Admin Auth
+            # ------------------------------------------------------------------
+            t0 = time.time()
+            tel_errs: List[str] = []
+            seen_set = set(telemetry_events_seen)
+            for req_ev in ("session_start", "photo_uploaded", "verify_completed", "fix_clicked", "fix_completed", "download", "client_error"):
+                if req_ev not in seen_set:
+                    tel_errs.append(f"Browser did not emit expected telemetry event '{req_ev}' (seen={sorted(seen_set)})")
+
+            # Verify /api/telemetry accepts drop-off beacon + error log, and rejects invalid payloads
+            st_ok, _, _ = _http_req(
+                "/api/telemetry",
+                method="POST",
+                body=json.dumps({"event": "session_abandoned", "sessionId": "sess_e2etest1234", "abandonStage": "verified_fixable_left"}).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            if st_ok != 202:
+                tel_errs.append(f"Valid session_abandoned beacon returned {st_ok}, expected 202")
+
+            st_bad_ev, _, _ = _http_req(
+                "/api/telemetry",
+                method="POST",
+                body=json.dumps({"event": "arbitrary_unknown_ev", "sessionId": "sess_e2etest1234"}).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            if st_bad_ev != 400:
+                tel_errs.append(f"Invalid event type returned {st_bad_ev}, expected 400")
+
+            st_bad_sid, _, _ = _http_req(
+                "/api/telemetry",
+                method="POST",
+                body=json.dumps({"event": "session_start", "sessionId": "../bad"}).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            if st_bad_sid != 400:
+                tel_errs.append(f"Invalid sessionId returned {st_bad_sid}, expected 400")
+
+            # Verify /api/admin/metrics and /api/admin/errors/:id/resolve are strictly fail-closed (401)
+            st_adm_none, h_adm_none, _ = _http_req("/api/admin/metrics")
+            if st_adm_none != 401:
+                tel_errs.append(f"Unauthenticated /api/admin/metrics returned {st_adm_none}, expected 401!")
+            if "noindex" not in h_adm_none.get("x-robots-tag", ""):
+                tel_errs.append("Missing X-Robots-Tag noindex on /api/admin/metrics")
+
+            st_adm_fake, _, _ = _http_req("/api/admin/metrics", headers={"Authorization": "Bearer fake.jwt.token.value.1234567890"})
+            if st_adm_fake != 401:
+                tel_errs.append(f"Fake Bearer token on /api/admin/metrics returned {st_adm_fake}, expected 401!")
+
+            st_res_none, _, _ = _http_req(
+                "/api/admin/errors/err_test_1234/resolve",
+                method="POST",
+                body=b'{"resolved":true}',
+                headers={"Content-Type": "application/json"},
+            )
+            if st_res_none != 401:
+                tel_errs.append(f"Unauthenticated error resolve returned {st_res_none}, expected 401!")
+
+            # Verify /admin HTML headers (noindex + no-store) and render in Chromium
+            st_adm_pg, h_adm_pg, _ = _http_req("/admin")
+            if st_adm_pg != 200 or "noindex" not in h_adm_pg.get("x-robots-tag", ""):
+                tel_errs.append(f"/admin returned {st_adm_pg} x-robots={h_adm_pg.get('x-robots-tag')!r}")
+
+            admin_page = context.new_page()
+            admin_page.on("pageerror", lambda err: page_errors.append(f"admin: {err}"))
+            admin_page.goto(f"{origin_prefix}/admin", wait_until="domcontentloaded", timeout=15000)
+            admin_page.wait_for_selector('[data-testid="btn-google-signin"]', timeout=10000)
+            admin_page.screenshot(path=str(OUT_DIR / "ui_v3_admin_gate.png"))
+            admin_page.close()
+
+            tel_res = {
+                "id": "gate7_telemetry_dropoff_admin",
+                "expect": "PASS",
+                "telemetry_events_count": len(telemetry_events_seen),
+                "unique_events": sorted(seen_set),
+                "elapsed_s": round(time.time() - t0, 2),
+                "gate_passed": len(tel_errs) == 0,
+                "errors": tel_errs,
+            }
+            results.append(tel_res)
+            print(
+                f"[{'PASS' if tel_res['gate_passed'] else 'FAIL'}] {tel_res['id']:34s} "
+                f"events={len(telemetry_events_seen)} ({len(seen_set)} types) auth=401 ({tel_res['elapsed_s']:.2f}s) {tel_errs or 'OK'}"
+            )
+
             browser.close()
 
         pass_master = OUT_DIR / "master_contact_sheet.png"
@@ -977,11 +1162,19 @@ def run_e2e(url: str, start_cmd: Optional[str], cwd: Optional[Path], extra_user_
 
     finally:
         if server_proc is not None:
-            server_proc.terminate()
+            try:
+                os.killpg(os.getpgid(server_proc.pid), signal.SIGTERM)
+            except ProcessLookupError:
+                pass
             try:
                 server_proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                server_proc.kill()
+                try:
+                    os.killpg(os.getpgid(server_proc.pid), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        if server_log_fh is not None:
+            server_log_fh.close()
 
 
 def main() -> None:

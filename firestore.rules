@@ -1,0 +1,154 @@
+rules_version = '2';
+
+// Assumed Data Model:
+//   Collection daily_metrics (ID: YYYY-MM-DD) ->
+//     date: string (YYYY-MM-DD, size == 10, required, immutable)
+//     sessions: number (>= 0, required)
+//     uploads: number (>= 0, optional)
+//     verifies: number (>= 0, optional)
+//     verifyPass: number (>= 0, optional)
+//     verifyFixable: number (>= 0, optional)
+//     verifyUnfixable: number (>= 0, optional)
+//     autofixClicks: number (>= 0, optional)
+//     singleFixClicks: number (>= 0, optional)
+//     fixSuccess: number (>= 0, optional)
+//     downloadsDigital: number (>= 0, optional)
+//     downloadsPrint: number (>= 0, optional)
+//     signatureUploads: number (>= 0, optional)
+//     signatureDownloads: number (>= 0, optional)
+//     abandonedTotal: number (>= 0, optional)
+//     abandonedStages: map (size <= 16, optional)
+//     failedRuleCounts: map (size <= 40, optional)
+//     errorsCount: number (>= 0, optional)
+//     updatedAt: timestamp (required)
+//
+//   Collection sessions (ID: anonymous sessionId ^[a-zA-Z0-9_-]{8,64}$) ->
+//     sessionId: string (size 8..64, required, immutable)
+//     date: string (YYYY-MM-DD, size == 10, required, immutable)
+//     furthestStage: string (size 1..40, required)
+//     downloaded: bool (required)
+//     abandoned: bool (required)
+//     abandonStage: string (size <= 40, optional)
+//     lastFailedCodes: list (size <= 25, optional)
+//     deviceType: string (in ['desktop', 'mobile', 'tablet'], optional)
+//     referrerHost: string (size <= 120, optional)
+//     durationMs: number (>= 0, optional)
+//     createdAt: timestamp (required, immutable)
+//     updatedAt: timestamp (required)
+//
+//   Collection error_logs (ID: errorId ^[a-zA-Z0-9_-]{8,64}$) ->
+//     errorId: string (size 8..64, required, immutable)
+//     date: string (YYYY-MM-DD, size == 10, required, immutable)
+//     source: string (size 1..40, required, immutable)
+//     message: string (size 1..500, required, immutable)
+//     stack: string (size <= 2000, optional, immutable)
+//     stage: string (size <= 40, optional, immutable)
+//     sessionId: string (size <= 64, optional, immutable)
+//     userAgent: string (size <= 300, optional, immutable)
+//     pagePath: string (size <= 120, optional, immutable)
+//     resolved: bool (required, mutable by admin)
+//     notified: bool (required, immutable from client)
+//     createdAt: timestamp (required, immutable)
+//     resolvedAt: timestamp (optional, mutable by admin)
+//
+// Access Matrix:
+//   All writes for telemetry ingestion are performed server-side via Firebase Admin SDK.
+//   Collection daily_metrics -> get/list: admin only (isAdmin()); create/update/delete: server only (false).
+//   Collection sessions      -> get/list: admin only (isAdmin()); create/update/delete: server only (false).
+//   Collection error_logs    -> get/list: admin only (isAdmin()); create/delete: server only (false);
+//                               update: admin only (isAdmin()) for ['resolved', 'resolvedAt'] with full schema validation.
+//   All other paths          -> deny all.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isAuthenticated()
+        && request.auth.token.email == 'kondurisaideep@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isValidDateKey(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidDocId(val) {
+      return val is string && val.size() >= 8 && val.size() <= 64 && val.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidErrorLog(data) {
+      return data.keys().hasAll(['errorId', 'date', 'source', 'message', 'resolved', 'notified', 'createdAt'])
+        && data.keys().hasOnly([
+          'errorId',
+          'date',
+          'source',
+          'message',
+          'stack',
+          'stage',
+          'sessionId',
+          'userAgent',
+          'pagePath',
+          'resolved',
+          'notified',
+          'createdAt',
+          'resolvedAt'
+        ])
+        && isValidDocId(data.errorId)
+        && isValidDateKey(data.date)
+        && data.source is string && data.source.size() >= 1 && data.source.size() <= 40
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
+        && (!('stack' in data) || (data.stack is string && data.stack.size() <= 2000))
+        && (!('stage' in data) || (data.stage is string && data.stage.size() <= 40))
+        && (!('sessionId' in data) || (data.sessionId is string && data.sessionId.size() <= 64))
+        && (!('userAgent' in data) || (data.userAgent is string && data.userAgent.size() <= 300))
+        && (!('pagePath' in data) || (data.pagePath is string && data.pagePath.size() <= 120))
+        && data.resolved is bool
+        && data.notified is bool
+        && data.createdAt is timestamp
+        && (!('resolvedAt' in data) || data.resolvedAt is timestamp || data.resolvedAt == null);
+    }
+
+    match /daily_metrics/{dateKey} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /sessions/{sessionId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /error_logs/{errorId} {
+      allow get, list: if isAdmin();
+      allow create, delete: if false;
+      allow update: if isAdmin()
+        && isValidErrorLog(request.resource.data)
+        && request.resource.data.errorId == errorId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['resolved', 'resolvedAt'])
+        && areImmutableFieldsUnchanged([
+          'errorId',
+          'date',
+          'source',
+          'message',
+          'stack',
+          'stage',
+          'sessionId',
+          'userAgent',
+          'pagePath',
+          'notified',
+          'createdAt'
+        ]);
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

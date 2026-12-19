@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>Owner Analytics &amp; Error Monitor — SevaPass Studio</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="stylesheet" href="/css/styles.css" />
+  <style>
+    .admin-shell {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 28px 28px 56px;
+    }
+    .admin-card {
+      background: #ffffff;
+      border: 1px solid var(--border-soft);
+      border-radius: var(--radius-lg);
+      padding: 22px 24px;
+      box-shadow: var(--shadow-xs);
+    }
+    .auth-gate {
+      max-width: 440px;
+      margin: 64px auto;
+      text-align: center;
+      padding: 36px 28px;
+    }
+    .auth-gate h2 {
+      margin: 0 0 8px;
+      font-size: 1.15rem;
+      color: var(--ink-900);
+    }
+    .auth-gate p {
+      margin: 0 0 22px;
+      font-size: 0.86rem;
+      color: var(--ink-500);
+      line-height: 1.5;
+    }
+    .admin-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    .admin-header h2 {
+      margin: 0;
+      font-size: 1.25rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .admin-header p {
+      margin: 3px 0 0;
+      font-size: 0.8rem;
+      color: var(--ink-500);
+    }
+    .admin-toolbar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .admin-select {
+      font-family: inherit;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--ink-700);
+      background: #ffffff;
+      border: 1px solid var(--border-soft);
+      border-radius: 8px;
+      padding: 7px 12px;
+      cursor: pointer;
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 20px;
+    }
+    .kpi-card {
+      background: #ffffff;
+      border: 1px solid var(--border-soft);
+      border-radius: var(--radius-md);
+      padding: 16px 18px;
+    }
+    .kpi-label {
+      font-size: 0.72rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--ink-500);
+    }
+    .kpi-value {
+      font-size: 1.55rem;
+      font-weight: 700;
+      color: var(--ink-900);
+      margin-top: 6px;
+      line-height: 1.15;
+    }
+    .kpi-sub {
+      font-size: 0.74rem;
+      color: var(--ink-500);
+      margin-top: 4px;
+    }
+    .kpi-card.alert .kpi-value { color: var(--fail-700); }
+    .kpi-card.good .kpi-value { color: var(--pass-700); }
+    .admin-two-col {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 20px;
+      margin-bottom: 20px;
+    }
+    .section-h3 {
+      margin: 0 0 14px;
+      font-size: 0.92rem;
+      font-weight: 700;
+      color: var(--ink-900);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .bar-list {
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+    }
+    .bar-row-head {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.8rem;
+      margin-bottom: 4px;
+    }
+    .bar-row-head span:first-child { color: var(--ink-700); font-weight: 600; }
+    .bar-row-head span:last-child { font-family: var(--font-mono); color: var(--ink-500); font-size: 0.75rem; }
+    .bar-track {
+      height: 8px;
+      border-radius: 999px;
+      background: var(--bg-muted);
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--accent-600);
+    }
+    .bar-fill.warn { background: var(--fail-600); }
+    .bar-fill.pass { background: var(--pass-600); }
+    .error-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .error-item {
+      border: 1px solid var(--border-soft);
+      border-left: 3px solid var(--fail-600);
+      border-radius: var(--radius-sm);
+      padding: 12px 14px;
+      background: #ffffff;
+    }
+    .error-item.resolved {
+      border-left-color: var(--pass-600);
+      opacity: 0.72;
+    }
+    .error-item-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .error-msg {
+      font-size: 0.84rem;
+      font-weight: 600;
+      color: var(--ink-900);
+      word-break: break-word;
+    }
+    .error-meta {
+      font-size: 0.73rem;
+      color: var(--ink-500);
+      margin-top: 4px;
+      font-family: var(--font-mono);
+    }
+    .error-stack {
+      margin-top: 8px;
+      padding: 8px 10px;
+      background: var(--bg-subtle);
+      border-radius: 6px;
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      color: var(--ink-700);
+      white-space: pre-wrap;
+      overflow-x: auto;
+      max-height: 140px;
+    }
+    .data-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.79rem;
+    }
+    .data-table th {
+      text-align: left;
+      font-size: 0.71rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--ink-500);
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border-soft);
+    }
+    .data-table td {
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--border-subtle);
+      color: var(--ink-700);
+    }
+    .pill-sm {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.7rem;
+      font-weight: 600;
+      background: var(--bg-muted);
+      color: var(--ink-700);
+    }
+    .pill-sm.ok { background: var(--pass-50); color: var(--pass-700); }
+    .pill-sm.drop { background: var(--fail-50); color: var(--fail-700); }
+    .status-banner {
+      padding: 10px 14px;
+      border-radius: var(--radius-sm);
+      font-size: 0.82rem;
+      margin-bottom: 16px;
+      border: 1px solid var(--fail-border);
+      background: var(--fail-50);
+      color: var(--fail-700);
+    }
+    @media (max-width: 1060px) {
+      .kpi-grid { grid-template-columns: repeat(2, 1fr); }
+      .admin-two-col { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="/" style="text-decoration:none;color:inherit;">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="4" />
+            <circle cx="12" cy="10" r="3" />
+            <path d="M7 19c1.2-2.6 3.1-4 5-4s3.8 1.4 5 4" />
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>SevaPass Studio</h1>
+          <span>Owner Analytics</span>
+        </div>
+      </a>
+      <div></div>
+      <div class="topbar-right">
+        <a class="btn-ghost" href="/" style="text-decoration:none;">Back to Studio</a>
+        <button class="btn-ghost" id="btn-sign-out" type="button" hidden>Sign Out</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="admin-shell">
+    <section class="admin-card auth-gate" id="auth-gate" data-testid="admin-auth-gate">
+      <h2>Owner Analytics &amp; Error Monitor</h2>
+      <p>Sign in with your authorized Google account to view live customer funnel conversions, mid-flow drop-offs, and production error logs.</p>
+      <div id="auth-error" class="status-banner" hidden role="alert"></div>
+      <button class="btn-verify-primary" id="btn-google-signin" data-testid="btn-google-signin" type="button">
+        Sign in with Google
+      </button>
+      <p id="standalone-link-wrap" style="margin-top:14px;" hidden>
+        <a id="standalone-signin-link" href="/admin" target="_blank" rel="noopener noreferrer">Open in Browser to Sign In</a>
+      </p>
+    </section>
+
+    <section id="dashboard-root" hidden>
+      <div class="admin-header">
+        <div>
+          <h2>Usage Funnel, Drop-Offs &amp; Production Errors</h2>
+          <p id="dashboard-meta">Loading metrics…</p>
+        </div>
+        <div class="admin-toolbar">
+          <select class="admin-select" id="select-days" aria-label="Time window">
+            <option value="7">Last 7 days</option>
+            <option value="14" selected>Last 14 days</option>
+            <option value="30">Last 30 days</option>
+          </select>
+          <button class="btn-ghost" id="btn-refresh" type="button">Refresh</button>
+        </div>
+      </div>
+
+      <div id="dash-error" class="status-banner" hidden role="alert"></div>
+
+      <div class="kpi-grid" id="kpi-grid"></div>
+
+      <div class="admin-two-col">
+        <div class="admin-card">
+          <h3 class="section-h3">Customer Conversion Funnel <span id="funnel-sub" class="pill-sm"></span></h3>
+          <div class="bar-list" id="funnel-bars"></div>
+        </div>
+        <div class="admin-card">
+          <h3 class="section-h3">Where Customers Left in the Middle <span id="dropoff-sub" class="pill-sm drop"></span></h3>
+          <div class="bar-list" id="dropoff-bars"></div>
+        </div>
+      </div>
+
+      <div class="admin-two-col">
+        <div class="admin-card">
+          <h3 class="section-h3">Top Failed Passport Rules</h3>
+          <div class="bar-list" id="rules-bars"></div>
+        </div>
+        <div class="admin-card">
+          <h3 class="section-h3">
+            Production Error Log
+            <span id="error-open-badge" class="pill-sm">0 open</span>
+          </h3>
+          <div class="error-list" id="error-list"></div>
+        </div>
+      </div>
+
+      <div class="admin-card">
+        <h3 class="section-h3">Recent Anonymous Customer Sessions (Zero PII)</h3>
+        <div style="overflow-x:auto;">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Time (UTC)</th>
+                <th>Device</th>
+                <th>Furthest Step</th>
+                <th>Outcome</th>
+                <th>Failed Rules</th>
+                <th>Duration</th>
+              </tr>
+            </thead>
+            <tbody id="sessions-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/vendor/firebase/firebase-app-compat.js"></script>
+  <script src="/vendor/firebase/firebase-auth-compat.js"></script>
+  <script src="/js/admin.js"></script>
+</body>
+</html>

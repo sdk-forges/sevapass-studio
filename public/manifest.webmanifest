@@ -1,0 +1,21 @@
+{
+  "name": "SevaPass Studio — Indian Passport Photo Verifier & Formatter",
+  "short_name": "SevaPass Studio",
+  "description": "100% private in-browser Indian Passport Seva (630x810 px, 35x45 mm) photo verifier, 1-click Auto-Fix formatter, 4x6 print sheet maker, and 600x200 signature tool.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#1a73e8",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    },
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    }
+  ]
+}

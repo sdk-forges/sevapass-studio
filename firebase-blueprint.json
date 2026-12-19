@@ -1,0 +1,86 @@
+{
+  "entities": {
+    "DailyMetrics": {
+      "title": "Daily Aggregate Metrics",
+      "description": "Privacy-preserving daily funnel counts, drop-off stages, rule failure frequencies, and error totals.",
+      "type": "object",
+      "properties": {
+        "date": { "type": "string", "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "sessions": { "type": "number" },
+        "uploads": { "type": "number" },
+        "verifies": { "type": "number" },
+        "verifyPass": { "type": "number" },
+        "verifyFixable": { "type": "number" },
+        "verifyUnfixable": { "type": "number" },
+        "autofixClicks": { "type": "number" },
+        "singleFixClicks": { "type": "number" },
+        "fixSuccess": { "type": "number" },
+        "downloadsDigital": { "type": "number" },
+        "downloadsPrint": { "type": "number" },
+        "signatureUploads": { "type": "number" },
+        "signatureDownloads": { "type": "number" },
+        "abandonedTotal": { "type": "number" },
+        "abandonedStages": { "type": "object" },
+        "failedRuleCounts": { "type": "object" },
+        "errorsCount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["date", "sessions", "updatedAt"]
+    },
+    "SessionSummary": {
+      "title": "Anonymous Session Funnel Summary",
+      "description": "Anonymous session-level funnel progress and drop-off stage with zero photos, filenames, or PII.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]{8,64}$" },
+        "date": { "type": "string", "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "furthestStage": { "type": "string", "maxLength": 40 },
+        "downloaded": { "type": "boolean" },
+        "abandoned": { "type": "boolean" },
+        "abandonStage": { "type": "string", "maxLength": 40 },
+        "lastFailedCodes": { "type": "array", "items": { "type": "string", "maxLength": 40 } },
+        "deviceType": { "type": "string", "maxLength": 16 },
+        "referrerHost": { "type": "string", "maxLength": 120 },
+        "durationMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sessionId", "date", "furthestStage", "downloaded", "abandoned", "createdAt", "updatedAt"]
+    },
+    "ErrorLog": {
+      "title": "Production Error Log",
+      "description": "Captured client or server error event for owner triage and email/webhook alerting.",
+      "type": "object",
+      "properties": {
+        "errorId": { "type": "string", "maxLength": 64 },
+        "date": { "type": "string", "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "source": { "type": "string", "maxLength": 40 },
+        "message": { "type": "string", "maxLength": 500 },
+        "stack": { "type": "string", "maxLength": 2000 },
+        "stage": { "type": "string", "maxLength": 40 },
+        "sessionId": { "type": "string", "maxLength": 64 },
+        "userAgent": { "type": "string", "maxLength": 300 },
+        "pagePath": { "type": "string", "maxLength": 120 },
+        "resolved": { "type": "boolean" },
+        "notified": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "resolvedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["errorId", "date", "source", "message", "resolved", "notified", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/daily_metrics/{dateKey}": {
+      "schema": "DailyMetrics",
+      "description": "Server-written daily aggregate counters; owner-admin read-only from client."
+    },
+    "/sessions/{sessionId}": {
+      "schema": "SessionSummary",
+      "description": "Server-written anonymous funnel session summaries; owner-admin read-only from client."
+    },
+    "/error_logs/{errorId}": {
+      "schema": "ErrorLog",
+      "description": "Server-written production error reports; owner-admin may read and mark resolved."
+    }
+  }
+}

@@ -1510,6 +1510,79 @@ input[type='range'].studio-slider {
 }
 
 /* ==========================================================================
+   Below-the-Fold SEO Specification & FAQ Section (Minimalist Pure White)
+   ========================================================================== */
+
+.seo-faq-section {
+  margin-top: 36px;
+  padding-top: 24px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.seo-faq-header h2 {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--ink-900);
+}
+
+.seo-faq-header p {
+  margin: 4px 0 16px;
+  font-size: 0.8rem;
+  color: var(--ink-500);
+}
+
+.seo-faq-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.seo-faq-item {
+  background: #ffffff;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+}
+
+.seo-faq-item summary {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--ink-900);
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.seo-faq-item summary::-webkit-details-marker {
+  display: none;
+}
+
+.seo-faq-item summary::after {
+  content: '+';
+  font-size: 1rem;
+  font-weight: 500;
+  color: var(--ink-400);
+  flex-shrink: 0;
+}
+
+.seo-faq-item[open] summary::after {
+  content: '−';
+  color: var(--accent-600);
+}
+
+.seo-faq-item p {
+  margin: 9px 0 0;
+  font-size: 0.78rem;
+  line-height: 1.55;
+  color: var(--ink-600);
+}
+
+/* ==========================================================================
    Footer, Accessibility Focus Rings & Responsive Layout
    ========================================================================== */
 
@@ -1580,7 +1653,8 @@ input[type='range'].studio-slider:focus-visible {
   }
 
   .studio-grid,
-  .sig-grid {
+  .sig-grid,
+  .seo-faq-grid {
     grid-template-columns: 1fr;
   }
 }

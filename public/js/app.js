@@ -14,6 +14,7 @@ import {
   TARGET_H,
 } from './engine.js';
 import { sanitizeFilename } from './jpeg-forensic.js';
+import { telemetry } from './telemetry.js';
 
 const engine = new PassportStudioEngine();
 
@@ -767,8 +768,15 @@ async function verifyUploadedPhoto() {
 
     const elapsed = (performance.now() - t0) / 1000;
     await renderSettledResult(res, elapsed);
+    telemetry.trackVerifyCompleted({
+      status: res.status,
+      fixableOnly: els.auditStatus.dataset.fixableOnly === 'true',
+      failedCodes: res.failedCodes,
+      durationMs: elapsed * 1000,
+    });
   } catch (err) {
     console.error('Verification error:', err);
+    telemetry.trackError('verify_error', err, 'verify');
     if (myToken === state.opToken && !state.pendingFile) {
       state.runSeq += 1;
       els.auditStatus.dataset.status = 'FAIL';
@@ -801,6 +809,7 @@ async function runAutoFix(targetCode = null) {
   const t0 = performance.now();
 
   const targetLabel = targetCode ? getCheckMeta(targetCode).name : null;
+  telemetry.trackFixClicked(targetCode ? 'single' : 'all', targetCode || '');
   els.auditStatus.dataset.status = 'PROCESSING';
   els.auditStatus.dataset.failedCodes = '';
   els.btnAutofixAll.disabled = true;
@@ -914,8 +923,14 @@ async function runAutoFix(targetCode = null) {
 
     const elapsed = (performance.now() - t0) / 1000;
     await renderSettledResult(res, elapsed);
+    telemetry.trackFixCompleted({
+      status: res.status,
+      failedCodes: res.failedCodes,
+      durationMs: elapsed * 1000,
+    });
   } catch (err) {
     console.error('Auto-Fix error:', err);
+    telemetry.trackError('autofix_error', err, 'autofix');
     if (myToken === state.opToken && !state.pendingFile) {
       state.runSeq += 1;
       els.auditStatus.dataset.status = 'FAIL';
@@ -972,6 +987,7 @@ async function runManualPipeline(label = 'Updating preview & re-checking…') {
     return res;
   } catch (err) {
     console.error('Pipeline error:', err);
+    telemetry.trackError('pipeline_error', err, 'manual_adjust');
     if (myToken === state.opToken && !state.pendingFile) {
       state.runSeq += 1;
       els.auditStatus.dataset.status = 'FAIL';
@@ -1068,8 +1084,10 @@ async function handlePhotoFile(file) {
     els.btnDownloadPrint.disabled = true;
 
     renderPendingChecklist();
+    telemetry.trackPhotoUploaded();
   } catch (err) {
     console.error('Image decode error:', err);
+    telemetry.trackError('decode_error', err, 'upload');
     if (myToken === state.opToken) {
       state.runSeq += 1;
       els.auditStatus.dataset.stage = 'error';
@@ -1349,6 +1367,7 @@ els.filenameInput.addEventListener('input', () => {
 // Strict Fail-Closed Downloads
 els.btnDownloadDigital.addEventListener('click', () => {
   if (!state.lastResult?.passed || !state.lastResult.exportResult) return;
+  telemetry.trackDownload('digital');
   triggerDownload(state.lastResult.exportResult.blob, sanitizeFilename(els.filenameInput.value));
 });
 
@@ -1358,6 +1377,7 @@ els.btnDownloadPrint.addEventListener('click', async () => {
   if (!state.printSheetResult) {
     state.printSheetResult = await engine.buildPrintSheet4x6(state.lastResult.finalCanvas, cleanName);
   }
+  telemetry.trackDownload('print4x6');
   triggerDownload(state.printSheetResult.encoded.blob, state.printSheetResult.encoded.filename);
 });
 
@@ -1409,6 +1429,7 @@ async function reprocessSignature() {
   } catch (err) {
     if (myGen !== sigGen) return;
     console.error('Signature format error:', err);
+    telemetry.trackError('signature_error', err, 'signature');
     state.sigResult = null;
     els.btnClearSig.hidden = false;
     els.btnDownloadSig.disabled = true;
@@ -1439,13 +1460,13 @@ if (sigStage) {
     e.preventDefault();
     sigStage.classList.remove('drag-over');
     const f = e.dataTransfer?.files?.[0];
-    if (f) { state.sigFile = f; reprocessSignature(); }
+    if (f) { state.sigFile = f; telemetry.trackSignatureUploaded(); reprocessSignature(); }
   });
 }
 
 els.sigInput.addEventListener('change', (e) => {
   const f = e.target.files?.[0];
-  if (f) { state.sigFile = f; reprocessSignature(); }
+  if (f) { state.sigFile = f; telemetry.trackSignatureUploaded(); reprocessSignature(); }
   e.target.value = '';
 });
 els.sigThresh.addEventListener('input', () => { els.sigThreshVal.textContent = els.sigThresh.value; scheduleSignatureReprocess(); });
@@ -1453,6 +1474,7 @@ els.sigContrast.addEventListener('input', () => { els.sigContrastVal.textContent
 els.sigFilename.addEventListener('input', () => { els.sigFilenamePreview.textContent = sanitizeFilename(els.sigFilename.value, 'applicant_signature'); });
 els.btnDownloadSig.addEventListener('click', () => {
   if (!state.sigResult?.passed) return;
+  telemetry.trackDownload('signature');
   triggerDownload(state.sigResult.encoded.blob, sanitizeFilename(els.sigFilename.value, 'applicant_signature'));
 });
 
@@ -1467,6 +1489,7 @@ renderPendingChecklist();
     els.enginePill.setAttribute('data-testid', 'models-ready');
   } catch (err) {
     console.error('Model init failed:', err);
+    telemetry.trackError('model_init', err, 'boot');
     els.engineText.textContent = 'Verifier failed — refresh';
   }
 })();

@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "0.10.35",
-    "express": "4.22.3"
+    "express": "4.22.3",
+    "firebase-admin": "^14.7.0"
   }
 }
